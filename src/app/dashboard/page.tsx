@@ -2,6 +2,7 @@
 import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { format } from "date-fns";
+import InstallAppButton from "@/components/InstallAppButton";
 
 type User = { id: string; name: string; username: string; isAdmin: boolean };
 type Expense = { id: string; date: string; description: string; amount: number; paidById: string; participantIds: string[]; createdAt: string };
@@ -108,6 +109,7 @@ export default function DashboardPage() {
             <p className="text-xs text-slate-500">Hi, {user?.name}{user?.isAdmin && <span className="ml-1 text-indigo-600 font-medium">(Admin)</span>}</p>
           </div>
           <div className="flex items-center gap-2">
+            <InstallAppButton variant="header" />
             <button onClick={openMessages} className="relative px-3 py-1.5 rounded-lg hover:bg-slate-100 text-slate-600 text-sm">
               🔔 {unreadCount > 0 && <span className="absolute -top-1 -right-1 w-4 h-4 bg-red-500 text-white text-[10px] rounded-full flex items-center justify-center">{unreadCount}</span>}
             </button>
