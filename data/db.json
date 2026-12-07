@@ -1,0 +1,36 @@
+{
+  "users": [
+    {"id":"u1","username":"krishna","password":"GHoST","name":"Krishna","isAdmin":true},
+    {"id":"u2","username":"kartik","password":"kartik123","name":"Kartik","isAdmin":false},
+    {"id":"u3","username":"twinkle","password":"twinkle123","name":"Twinkle mam","isAdmin":false},
+    {"id":"u4","username":"mehul","password":"mehul123","name":"Mehul sir","isAdmin":false},
+    {"id":"u5","username":"piyush","password":"piyush123","name":"Piyush sir","isAdmin":false},
+    {"id":"u6","username":"lata","password":"lata123","name":"Lata mam","isAdmin":false},
+    {"id":"u7","username":"kt","password":"kt123","name":"KT sir","isAdmin":false}
+  ],
+  "expenses": [
+    {"id":"e1","date":"2026-10-29","description":"Train BRC → GDA","amount":180,"paidById":"u1","participantIds":["u1","u2","u3","u4"],"createdAt":"2026-10-29T10:00:00.000Z"},
+    {"id":"e2","date":"2026-10-29","description":"Riksha Train → Depo","amount":100,"paidById":"u4","participantIds":["u1","u2","u3","u4"],"createdAt":"2026-10-29T10:05:00.000Z"},
+    {"id":"e3","date":"2026-10-29","description":"Bus Depo → Clg","amount":120,"paidById":"u3","participantIds":["u1","u2","u3","u4"],"createdAt":"2026-10-29T10:10:00.000Z"},
+    {"id":"e4","date":"2026-10-29","description":"Riksha Depo → Train","amount":150,"paidById":"u3","participantIds":["u1","u2","u3"],"createdAt":"2026-10-29T10:15:00.000Z"},
+    {"id":"e5","date":"2026-10-29","description":"Train GDA → BRC","amount":120,"paidById":"u2","participantIds":["u1","u2","u3"],"createdAt":"2026-10-29T10:20:00.000Z"},
+    {"id":"e6","date":"2026-10-29","description":"Bus Depo → Dabhoi","amount":160,"paidById":"u3","participantIds":["u1","u3"],"createdAt":"2026-10-29T10:25:00.000Z"},
+    {"id":"e7","date":"2026-10-30","description":"Train BRC → GDA","amount":130,"paidById":"u1","participantIds":["u1","u2"],"createdAt":"2026-10-30T09:00:00.000Z"},
+    {"id":"e8","date":"2026-10-30","description":"Riksha Train → Depo","amount":50,"paidById":"u2","participantIds":["u1","u2"],"createdAt":"2026-10-30T09:05:00.000Z"},
+    {"id":"e9","date":"2026-10-30","description":"Bus Depo → Clg","amount":66,"paidById":"u1","participantIds":["u1","u2"],"createdAt":"2026-10-30T09:10:00.000Z"},
+    {"id":"e10","date":"2026-10-30","description":"Riksha Depo → Train","amount":70,"paidById":"u1","participantIds":["u1","u2"],"createdAt":"2026-10-30T09:15:00.000Z"},
+    {"id":"e11","date":"2026-10-31","description":"Train BRC → GDA","amount":252,"paidById":"u1","participantIds":["u1","u2","u5","u6"],"createdAt":"2026-10-31T09:00:00.000Z"},
+    {"id":"e12","date":"2026-10-31","description":"Riksha Train → Clg","amount":270,"paidById":"u1","participantIds":["u1","u2","u5","u6"],"createdAt":"2026-10-31T09:05:00.000Z"},
+    {"id":"e13","date":"2026-10-31","description":"Riksha Clg → Train","amount":200,"paidById":"u1","participantIds":["u1","u2","u5"],"createdAt":"2026-10-31T09:10:00.000Z"},
+    {"id":"e14","date":"2026-10-31","description":"Piyush sir paid (extra)","amount":200,"paidById":"u5","participantIds":["u1","u2","u5","u6"],"createdAt":"2026-10-31T09:15:00.000Z"},
+    {"id":"e15","date":"2026-10-31","description":"Lata mam paid","amount":131,"paidById":"u6","participantIds":["u1","u2","u5","u6"],"createdAt":"2026-10-31T09:20:00.000Z"},
+    {"id":"e16","date":"2026-11-01","description":"Train BRC → GDA","amount":191,"paidById":"u1","participantIds":["u1","u2","u7"],"createdAt":"2026-11-01T09:00:00.000Z"},
+    {"id":"e17","date":"2026-11-01","description":"Riksha Train → Clg","amount":220,"paidById":"u7","participantIds":["u1","u2","u7"],"createdAt":"2026-11-01T09:05:00.000Z"},
+    {"id":"e18","date":"2026-11-01","description":"Riksha Clg → Train","amount":300,"paidById":"u1","participantIds":["u1","u2","u7"],"createdAt":"2026-11-01T09:10:00.000Z"},
+    {"id":"e19","date":"2026-11-01","description":"Train GDA → BRC","amount":360,"paidById":"u1","participantIds":["u1","u2","u7"],"createdAt":"2026-11-01T09:15:00.000Z"},
+    {"id":"e20","date":"2026-11-01","description":"Mehul sir paid riksha","amount":60,"paidById":"u4","participantIds":["u1","u2","u7"],"createdAt":"2026-11-01T09:20:00.000Z"}
+  ],
+  "sessions": [],
+  "messages": [],
+  "settings": { "notificationsEnabled": true }
+}
