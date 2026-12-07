@@ -26,6 +26,25 @@ export const viewport: Viewport = {
   maximumScale: 1,
 };
 
+const pwaInitScript = `
+(function() {
+  if (typeof window === 'undefined') return;
+  window.__deferredInstallPrompt = null;
+  window.addEventListener('beforeinstallprompt', function(e) {
+    e.preventDefault();
+    window.__deferredInstallPrompt = e;
+    window.dispatchEvent(new Event('paybhai-install-ready'));
+  });
+  window.addEventListener('appinstalled', function() {
+    window.__deferredInstallPrompt = null;
+    window.dispatchEvent(new Event('paybhai-app-installed'));
+  });
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function() {});
+  }
+})();
+`;
+
 export default function RootLayout({
   children,
 }: {
@@ -33,6 +52,9 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en">
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: pwaInitScript }} />
+      </head>
       <body className="min-h-screen bg-slate-50 text-slate-900 antialiased">
         {children}
       </body>

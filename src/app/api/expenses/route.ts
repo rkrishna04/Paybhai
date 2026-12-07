@@ -1,15 +1,25 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
-import { getExpenses, addExpense, getUsers, getPersonTotals, getSettlements, getSettings, addMessage } from "@/lib/db";
+import {
+  getExpenses,
+  addExpense,
+  getPayments,
+  getUsers,
+  getPersonTotals,
+  getSettlements,
+  getSettings,
+  addMessage,
+} from "@/lib/db";
 
 export async function GET() {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const expenses = getExpenses();
+  const payments = getPayments();
   const users = getUsers().map((u) => ({ id: u.id, name: u.name, username: u.username, isAdmin: u.isAdmin }));
   const totals = getPersonTotals();
   const settlements = getSettlements();
-  return NextResponse.json({ expenses, users, totals, settlements });
+  return NextResponse.json({ expenses, payments, users, totals, settlements });
 }
 
 export async function POST(req: NextRequest) {
@@ -18,10 +28,16 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const { date, description, amount, paidById, participantIds } = body;
-    if (!date || !description || !amount || !paidById || !participantIds?.length) {
-      return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
+    if (!date || !description || !amount || Number(amount) <= 0 || !paidById || !participantIds?.length) {
+      return NextResponse.json({ error: "Missing or invalid required fields" }, { status: 400 });
     }
-    const expense = addExpense({ date, description, amount: Number(amount), paidById, participantIds });
+    const expense = addExpense({
+      date,
+      description: String(description).trim(),
+      amount: Number(amount),
+      paidById,
+      participantIds,
+    });
     const settings = getSettings();
     if (settings.notificationsEnabled) {
       const users = getUsers();
@@ -31,7 +47,7 @@ export async function POST(req: NextRequest) {
       addMessage({
         toUserIds: participantIds,
         fromUserId: user.userId,
-        title: "New contribution added",
+        title: "New expense added",
         body: `${payer?.name || "Someone"} paid ₹${amount} for "${description}" on ${date}. Your share ≈ ₹${share}. Participants: ${participants.map((p) => p.name).join(", ")}.`,
         expenseId: expense.id,
       });

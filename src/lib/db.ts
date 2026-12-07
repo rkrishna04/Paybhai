@@ -25,6 +25,16 @@ export type Expense = {
   createdAt: string;
 };
 
+export type Payment = {
+  id: string;
+  date: string;
+  fromId: string;
+  toId: string;
+  amount: number;
+  note?: string;
+  createdAt: string;
+};
+
 export type Session = {
   id: string;
   userId: string;
@@ -50,6 +60,7 @@ export type Message = {
 export type DB = {
   users: User[];
   expenses: Expense[];
+  payments: Payment[];
   sessions: Session[];
   messages: Message[];
   settings: { notificationsEnabled: boolean };
@@ -57,8 +68,19 @@ export type DB = {
 
 const globalStore = globalThis as unknown as { __paybhaiDB?: DB };
 
+function normalizeDB(raw: Partial<DB>): DB {
+  return {
+    users: Array.isArray(raw.users) ? raw.users : [],
+    expenses: Array.isArray(raw.expenses) ? raw.expenses : [],
+    payments: Array.isArray(raw.payments) ? raw.payments : [],
+    sessions: Array.isArray(raw.sessions) ? raw.sessions : [],
+    messages: Array.isArray(raw.messages) ? raw.messages : [],
+    settings: raw.settings ?? { notificationsEnabled: true },
+  };
+}
+
 function cloneSeed(): DB {
-  return JSON.parse(JSON.stringify(seedData)) as DB;
+  return normalizeDB(JSON.parse(JSON.stringify(seedData)) as Partial<DB>);
 }
 
 function readDB(): DB {
@@ -69,8 +91,8 @@ function readDB(): DB {
     try {
       if (fs.existsSync(candidate)) {
         const raw = fs.readFileSync(candidate, "utf-8");
-        const parsed = JSON.parse(raw) as DB;
-        if (parsed && Array.isArray(parsed.users) && parsed.users.length > 0) {
+        const parsed = normalizeDB(JSON.parse(raw) as Partial<DB>);
+        if (parsed.users.length > 0) {
           globalStore.__paybhaiDB = parsed;
           return parsed;
         }
@@ -94,7 +116,7 @@ function writeDB(db: DB) {
       fs.writeFileSync(target, JSON.stringify(db, null, 2), "utf-8");
       return;
     } catch {
-      // Fallback to next writable location (e.g., /tmp on serverless)
+      // Fallback to next writable location
     }
   }
 }
@@ -111,9 +133,16 @@ export function getUserByUsername(username: string): User | undefined {
 export function getUserById(id: string): User | undefined {
   return readDB().users.find((u) => u.id === id);
 }
+
+// --- EXPENSES CRUD ---
 export function getExpenses(): Expense[] {
-  return [...readDB().expenses].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  return [...readDB().expenses].sort((a, b) => {
+    const d = new Date(b.date).getTime() - new Date(a.date).getTime();
+    if (d !== 0) return d;
+    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+  });
 }
+
 export function addExpense(data: {
   date: string;
   description: string;
@@ -127,6 +156,82 @@ export function addExpense(data: {
   writeDB(db);
   return expense;
 }
+
+export function updateExpense(
+  id: string,
+  data: {
+    date: string;
+    description: string;
+    amount: number;
+    paidById: string;
+    participantIds: string[];
+  }
+): Expense | null {
+  const db = readDB();
+  const idx = db.expenses.findIndex((e) => e.id === id);
+  if (idx === -1) return null;
+  db.expenses[idx] = {
+    ...db.expenses[idx],
+    date: data.date,
+    description: data.description,
+    amount: data.amount,
+    paidById: data.paidById,
+    participantIds: data.participantIds,
+  };
+  writeDB(db);
+  return db.expenses[idx];
+}
+
+export function deleteExpense(id: string): Expense | null {
+  const db = readDB();
+  const idx = db.expenses.findIndex((e) => e.id === id);
+  if (idx === -1) return null;
+  const [removed] = db.expenses.splice(idx, 1);
+  writeDB(db);
+  return removed;
+}
+
+// --- SETTLEMENT PAYMENTS CRUD ---
+export function getPayments(): Payment[] {
+  return [...readDB().payments].sort((a, b) => {
+    const d = new Date(b.date).getTime() - new Date(a.date).getTime();
+    if (d !== 0) return d;
+    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+  });
+}
+
+export function addPayment(data: {
+  date: string;
+  fromId: string;
+  toId: string;
+  amount: number;
+  note?: string;
+}): Payment {
+  const db = readDB();
+  const payment: Payment = {
+    id: uuidv4(),
+    date: data.date,
+    fromId: data.fromId,
+    toId: data.toId,
+    amount: data.amount,
+    note: data.note?.trim() || undefined,
+    createdAt: new Date().toISOString(),
+  };
+  db.payments.unshift(payment);
+  writeDB(db);
+  return payment;
+}
+
+export function deletePayment(id: string): Payment | null {
+  const db = readDB();
+  const idx = db.payments.findIndex((p) => p.id === id);
+  if (idx === -1) return null;
+  const [removed] = db.payments.splice(idx, 1);
+  writeDB(db);
+  return removed;
+}
+
+// --- SESSIONS & MESSAGES ---
 export function startSession(userId: string, username: string, name: string, userAgent?: string): Session {
   const db = readDB();
   const session: Session = { id: uuidv4(), userId, username, name, loginAt: new Date().toISOString(), userAgent };
@@ -135,6 +240,7 @@ export function startSession(userId: string, username: string, name: string, use
   writeDB(db);
   return session;
 }
+
 export function endSession(sessionId: string) {
   const db = readDB();
   const s = db.sessions.find((x) => x.id === sessionId);
@@ -144,6 +250,7 @@ export function endSession(sessionId: string) {
     writeDB(db);
   }
 }
+
 export function getSessions(): Session[] {
   return readDB().sessions;
 }
@@ -155,6 +262,7 @@ export function setNotificationsEnabled(enabled: boolean) {
   db.settings.notificationsEnabled = enabled;
   writeDB(db);
 }
+
 export function addMessage(data: {
   toUserIds: string[];
   fromUserId: string;
@@ -169,9 +277,11 @@ export function addMessage(data: {
   writeDB(db);
   return msg;
 }
+
 export function getMessagesForUser(userId: string): Message[] {
   return readDB().messages.filter((m) => m.toUserIds.includes(userId));
 }
+
 export function markMessageRead(messageId: string, userId: string) {
   const db = readDB();
   const m = db.messages.find((x) => x.id === messageId);
@@ -180,12 +290,19 @@ export function markMessageRead(messageId: string, userId: string) {
     writeDB(db);
   }
 }
+
+// --- BALANCES & SMART SETTLEMENTS (including recorded payments) ---
 export function getPersonTotals() {
   const db = readDB();
-  const totals: Record<string, { paid: number; share: number; net: number; name: string }> = {};
+  const totals: Record<
+    string,
+    { paid: number; share: number; sent: number; received: number; net: number; name: string }
+  > = {};
+
   db.users.forEach((u) => {
-    totals[u.id] = { paid: 0, share: 0, net: 0, name: u.name };
+    totals[u.id] = { paid: 0, share: 0, sent: 0, received: 0, net: 0, name: u.name };
   });
+
   for (const exp of db.expenses) {
     if (exp.participantIds.length === 0) continue;
     const share = exp.amount / exp.participantIds.length;
@@ -194,10 +311,19 @@ export function getPersonTotals() {
       if (totals[pid]) totals[pid].share += share;
     }
   }
+
+  for (const pay of db.payments) {
+    if (totals[pay.fromId]) totals[pay.fromId].sent += pay.amount;
+    if (totals[pay.toId]) totals[pay.toId].received += pay.amount;
+  }
+
   for (const id of Object.keys(totals)) {
-    totals[id].net = Math.round((totals[id].paid - totals[id].share) * 100) / 100;
-    totals[id].paid = Math.round(totals[id].paid * 100) / 100;
-    totals[id].share = Math.round(totals[id].share * 100) / 100;
+    const t = totals[id];
+    t.net = Math.round((t.paid - t.share + t.sent - t.received) * 100) / 100;
+    t.paid = Math.round(t.paid * 100) / 100;
+    t.share = Math.round(t.share * 100) / 100;
+    t.sent = Math.round(t.sent * 100) / 100;
+    t.received = Math.round(t.received * 100) / 100;
   }
   return totals;
 }

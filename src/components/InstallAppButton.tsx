@@ -1,68 +1,152 @@
 "use client";
-import { useEffect, useState } from "react";
-import { Download, Share, PlusSquare, X, CheckCircle2, Smartphone } from "lucide-react";
+import { useEffect, useState, useRef } from "react";
+import { Download, Share, PlusSquare, X, CheckCircle2, Smartphone, Loader2 } from "lucide-react";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
 }
 
+declare global {
+  interface Window {
+    __deferredInstallPrompt?: BeforeInstallPromptEvent | null;
+  }
+}
+
 export default function InstallAppButton({ variant = "card" }: { variant?: "card" | "header" }) {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [hasApk, setHasApk] = useState(false);
   const [isIOS, setIsIOS] = useState(false);
+  const [isInAppBrowser, setIsInAppBrowser] = useState(false);
   const [isStandalone, setIsStandalone] = useState(false);
+  const [installing, setInstalling] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
   const [installedNow, setInstalledNow] = useState(false);
+  const promptRef = useRef<BeforeInstallPromptEvent | null>(null);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-
-    // Register Service Worker so Android Chrome enables instant 1-tap install
-    if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js").catch(() => {});
-    }
 
     const standalone =
       window.matchMedia("(display-mode: standalone)").matches ||
       (window.navigator as unknown as { standalone?: boolean }).standalone === true;
     setIsStandalone(standalone);
 
-    const ua = window.navigator.userAgent;
-    const iosDevice = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const ua = window.navigator.userAgent || "";
+    const iosDevice =
+      /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
     setIsIOS(iosDevice);
+
+    const inApp = /FBAN|FBAV|Instagram|Line|WhatsApp|Snapchat|wv\)/i.test(ua);
+    setIsInAppBrowser(inApp);
+
+    // Check if early <head> script already captured the native install prompt
+    if (window.__deferredInstallPrompt) {
+      promptRef.current = window.__deferredInstallPrompt;
+      setDeferredPrompt(window.__deferredInstallPrompt);
+    }
+
+    // Check if a hosted Android APK file exists in /public/Paybhai.apk
+    if (!iosDevice) {
+      fetch("/Paybhai.apk", { method: "HEAD" })
+        .then((res) => {
+          const ct = res.headers.get("content-type") || "";
+          if (res.ok && !ct.includes("text/html")) {
+            setHasApk(true);
+          }
+        })
+        .catch(() => {});
+    }
+
+    const syncPrompt = () => {
+      if (window.__deferredInstallPrompt) {
+        promptRef.current = window.__deferredInstallPrompt;
+        setDeferredPrompt(window.__deferredInstallPrompt);
+      }
+    };
 
     const handleBeforeInstall = (e: Event) => {
       e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
+      const evt = e as BeforeInstallPromptEvent;
+      window.__deferredInstallPrompt = evt;
+      promptRef.current = evt;
+      setDeferredPrompt(evt);
     };
 
     const handleAppInstalled = () => {
       setInstalledNow(true);
+      promptRef.current = null;
+      window.__deferredInstallPrompt = null;
       setDeferredPrompt(null);
       setIsStandalone(true);
     };
 
+    window.addEventListener("paybhai-install-ready", syncPrompt);
     window.addEventListener("beforeinstallprompt", handleBeforeInstall);
     window.addEventListener("appinstalled", handleAppInstalled);
+    window.addEventListener("paybhai-app-installed", handleAppInstalled);
 
     return () => {
+      window.removeEventListener("paybhai-install-ready", syncPrompt);
       window.removeEventListener("beforeinstallprompt", handleBeforeInstall);
       window.removeEventListener("appinstalled", handleAppInstalled);
+      window.removeEventListener("paybhai-app-installed", handleAppInstalled);
     };
   }, []);
 
   if (isStandalone && !installedNow) return null;
 
-  async function handleInstallClick() {
-    if (deferredPrompt) {
-      await deferredPrompt.prompt();
-      const choice = await deferredPrompt.userChoice;
+  async function triggerNativePrompt(evt: BeforeInstallPromptEvent) {
+    setInstalling(true);
+    try {
+      await evt.prompt();
+      const choice = await evt.userChoice;
       if (choice.outcome === "accepted") {
         setInstalledNow(true);
       }
+      promptRef.current = null;
+      window.__deferredInstallPrompt = null;
       setDeferredPrompt(null);
+    } finally {
+      setInstalling(false);
+    }
+  }
+
+  async function handleInstallClick() {
+    // 1. If native browser 1-tap PWA install prompt is ready, trigger it IMMEDIATELY
+    const readyPrompt = promptRef.current || window.__deferredInstallPrompt || deferredPrompt;
+    if (readyPrompt) {
+      await triggerNativePrompt(readyPrompt);
       return;
     }
+
+    // 2. If Android & a real Paybhai.apk is hosted in /public, start direct APK download immediately
+    if (!isIOS && hasApk) {
+      const a = document.createElement("a");
+      a.href = "/Paybhai.apk";
+      a.download = "Paybhai.apk";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      return;
+    }
+
+    // 3. On Android Chrome, wait briefly (up to 2s) in case Service Worker just finished activating
+    if (!isIOS && !isInAppBrowser) {
+      setInstalling(true);
+      const start = Date.now();
+      while (Date.now() - start < 2000) {
+        await new Promise((r) => setTimeout(r, 200));
+        const latePrompt = promptRef.current || window.__deferredInstallPrompt;
+        if (latePrompt) {
+          await triggerNativePrompt(latePrompt);
+          return;
+        }
+      }
+      setInstalling(false);
+    }
+
+    // 4. Fallback guide (iOS Safari or Chrome when prompt was previously dismissed/in-app browser)
     setShowGuide(true);
   }
 
@@ -70,10 +154,12 @@ export default function InstallAppButton({ variant = "card" }: { variant?: "card
     return variant === "card" ? (
       <div className="mt-4 flex items-center justify-center gap-2 text-xs font-medium text-emerald-600 bg-emerald-50 border border-emerald-200 rounded-xl py-2.5 px-3">
         <CheckCircle2 className="w-4 h-4" />
-        <span>Paybhai App Installed!</span>
+        <span>Paybhai App Installing / Installed!</span>
       </div>
     ) : null;
   }
+
+  const instantReady = Boolean(deferredPrompt || (!isIOS && hasApk));
 
   return (
     <>
@@ -81,24 +167,40 @@ export default function InstallAppButton({ variant = "card" }: { variant?: "card
         <button
           type="button"
           onClick={handleInstallClick}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-medium text-xs sm:text-sm transition"
+          disabled={installing}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs sm:text-sm transition shadow-sm disabled:opacity-60"
           title="Install Paybhai App"
         >
-          <Download className="w-4 h-4" />
-          <span>Install App</span>
+          {installing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+          <span>{installing ? "Installing..." : "Install App"}</span>
         </button>
       ) : (
         <div className="mt-5 pt-5 border-t border-slate-100">
           <button
             type="button"
             onClick={handleInstallClick}
-            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium transition shadow-sm"
+            disabled={installing}
+            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium transition shadow-sm disabled:opacity-60"
           >
-            <Smartphone className="w-4 h-4" />
-            <span>Install Mobile App (Android &amp; iOS)</span>
+            {installing ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Smartphone className="w-4 h-4" />
+            )}
+            <span>
+              {installing
+                ? "Starting Install..."
+                : instantReady
+                ? "Install Paybhai App (1-Tap)"
+                : "Install Mobile App (Android & iOS)"}
+            </span>
           </button>
           <p className="text-[11px] text-slate-400 text-center mt-2">
-            No extra permissions needed · Works like a native app
+            {instantReady
+              ? "Ready for direct 1-tap install · No extra permissions needed"
+              : isIOS
+              ? "Works on iPhone & iPad via Safari · No App Store needed"
+              : "Direct mobile app install · Open in Chrome for 1-tap install"}
           </p>
         </div>
       )}
@@ -113,7 +215,9 @@ export default function InstallAppButton({ variant = "card" }: { variant?: "card
                 </div>
                 <div>
                   <h3 className="font-semibold text-slate-800 text-base">Install Paybhai App</h3>
-                  <p className="text-xs text-slate-500">{isIOS ? "For iPhone / iPad (Apple)" : "For Android Phone"}</p>
+                  <p className="text-xs text-slate-500">
+                    {isIOS ? "For iPhone / iPad (Apple)" : "For Android Phone"}
+                  </p>
                 </div>
               </div>
               <button
@@ -129,7 +233,7 @@ export default function InstallAppButton({ variant = "card" }: { variant?: "card
               {isIOS ? (
                 <>
                   <p className="text-xs text-slate-500">
-                    Open this site in <strong>Safari</strong> browser on your iPhone/iPad, then follow 2 quick steps:
+                    Apple iPhone requires adding via <strong>Safari</strong> (2 taps, no permissions needed):
                   </p>
                   <div className="flex items-start gap-3 bg-slate-50 p-3 rounded-xl">
                     <div className="w-7 h-7 rounded-full bg-indigo-100 text-indigo-600 flex items-center justify-center shrink-0">
@@ -146,22 +250,24 @@ export default function InstallAppButton({ variant = "card" }: { variant?: "card
                     </div>
                     <div>
                       <div className="font-medium text-slate-800">2. Tap &quot;Add to Home Screen&quot;</div>
-                      <div className="text-xs text-slate-500">Then tap &quot;Add&quot; — Paybhai icon appears on your home screen</div>
+                      <div className="text-xs text-slate-500">Paybhai app icon appears on your home screen</div>
                     </div>
                   </div>
                 </>
               ) : (
                 <>
                   <p className="text-xs text-slate-500">
-                    If the instant install popup didn&apos;t open automatically, open this link in <strong>Google Chrome</strong>:
+                    {isInAppBrowser
+                      ? "You are inside an in-app browser. Open this link in Google Chrome for direct 1-tap install:"
+                      : "Chrome temporarily hid the auto-install popup (this happens if already installed or dismissed once). Quick install:"}
                   </p>
                   <div className="flex items-start gap-3 bg-slate-50 p-3 rounded-xl">
                     <div className="w-7 h-7 rounded-full bg-indigo-100 text-indigo-600 flex items-center justify-center font-bold shrink-0">
                       ⋮
                     </div>
                     <div>
-                      <div className="font-medium text-slate-800">1. Tap 3 dots menu (top right)</div>
-                      <div className="text-xs text-slate-500">In Google Chrome browser</div>
+                      <div className="font-medium text-slate-800">1. Tap Chrome menu (⋮ top right)</div>
+                      <div className="text-xs text-slate-500">Make sure you are not in Incognito mode</div>
                     </div>
                   </div>
                   <div className="flex items-start gap-3 bg-slate-50 p-3 rounded-xl">
@@ -169,8 +275,8 @@ export default function InstallAppButton({ variant = "card" }: { variant?: "card
                       <Download className="w-4 h-4" />
                     </div>
                     <div>
-                      <div className="font-medium text-slate-800">2. Tap &quot;Install app&quot; or &quot;Add to Home screen&quot;</div>
-                      <div className="text-xs text-slate-500">Installs instantly with zero extra permissions</div>
+                      <div className="font-medium text-slate-800">2. Tap &quot;Add to Home screen&quot; → &quot;Install&quot;</div>
+                      <div className="text-xs text-slate-500">Installs directly like an Android app</div>
                     </div>
                   </div>
                 </>
