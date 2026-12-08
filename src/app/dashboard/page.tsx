@@ -2,10 +2,24 @@
 import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { format } from "date-fns";
-import { Pencil, Trash2, CheckCircle2, Plus, ArrowRight, IndianRupee, X } from "lucide-react";
+import {
+  Pencil,
+  Trash2,
+  CheckCircle2,
+  Plus,
+  ArrowRight,
+  IndianRupee,
+  X,
+  ArrowUpRight,
+  ArrowDownLeft,
+  ShieldCheck,
+  User as UserIcon,
+  Calculator,
+} from "lucide-react";
 import InstallAppButton from "@/components/InstallAppButton";
+import NotificationManager from "@/components/NotificationManager";
 
-type User = { id: string; name: string; username: string; isAdmin: boolean };
+type User = { id: string; name: string; isAdmin: boolean };
 type Expense = {
   id: string;
   date: string;
@@ -24,21 +38,77 @@ type Payment = {
   note?: string;
   createdAt: string;
 };
-type Totals = Record<
-  string,
-  { paid: number; share: number; sent: number; received: number; net: number; name: string }
->;
-type Settlement = { fromId: string; fromName: string; toId: string; toName: string; amount: number };
+type BreakdownItem = {
+  type: "expense" | "payment";
+  id: string;
+  date: string;
+  description: string;
+  totalAmount: number;
+  shareAmount: number;
+  direction: "you_owe_them" | "they_owe_you" | "you_paid_them" | "they_paid_you";
+  paidByName?: string;
+  participantCount?: number;
+};
+type PairwiseEntry = {
+  otherUserId: string;
+  otherUserName: string;
+  amount: number;
+  theyOweTotal: number;
+  youOweTotal: number;
+  youPaidTotal: number;
+  theyPaidTotal: number;
+  formulaText: string;
+  breakdown: BreakdownItem[];
+};
+type PersonalLedger = {
+  summary: {
+    myPaid: number;
+    myShare: number;
+    mySent: number;
+    myReceived: number;
+    totalToPay: number;
+    totalToReceive: number;
+    net: number;
+  };
+  toPay: PairwiseEntry[];
+  toReceive: PairwiseEntry[];
+  settledWith: PairwiseEntry[];
+  expenses: Expense[];
+  payments: Payment[];
+};
+type GroupSettlement = {
+  fromId: string;
+  fromName: string;
+  toId: string;
+  toName: string;
+  amount: number;
+  breakdown: {
+    type: "expense" | "payment";
+    id: string;
+    date: string;
+    description: string;
+    amount: number;
+    effect: "increases_debt" | "reduces_debt";
+  }[];
+};
+type AdminOverview = {
+  expenses: Expense[];
+  payments: Payment[];
+  totals: Record<
+    string,
+    { paid: number; share: number; sent: number; received: number; net: number; name: string }
+  >;
+  settlements: GroupSettlement[];
+};
 type Message = { id: string; title: string; body: string; createdAt: string; readBy: string[] };
 
 export default function DashboardPage() {
   const router = useRouter();
   const [user, setUser] = useState<{ userId: string; name: string; isAdmin: boolean } | null>(null);
-  const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [payments, setPayments] = useState<Payment[]>([]);
   const [users, setUsers] = useState<User[]>([]);
-  const [totals, setTotals] = useState<Totals>({});
-  const [settlements, setSettlements] = useState<Settlement[]>([]);
+  const [myLedger, setMyLedger] = useState<PersonalLedger | null>(null);
+  const [adminOverview, setAdminOverview] = useState<AdminOverview | null>(null);
+  const [activeTab, setActiveTab] = useState<"personal" | "admin">("personal");
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -52,7 +122,7 @@ export default function DashboardPage() {
   const [participantIds, setParticipantIds] = useState<string[]>([]);
   const [savingExpense, setSavingExpense] = useState(false);
 
-  // Record Payment (Mark Paid) modal state
+  // Record Payment modal state
   const [showPayModal, setShowPayModal] = useState(false);
   const [payDate, setPayDate] = useState(new Date().toISOString().slice(0, 10));
   const [payFromId, setPayFromId] = useState("");
@@ -84,11 +154,9 @@ export default function DashboardPage() {
         fetch("/api/expenses").then((r) => r.json()),
         fetch("/api/messages").then((r) => r.json()),
       ]);
-      setExpenses(expRes.expenses || []);
-      setPayments(expRes.payments || []);
       setUsers(expRes.users || []);
-      setTotals(expRes.totals || {});
-      setSettlements(expRes.settlements || []);
+      setMyLedger(expRes.myLedger || null);
+      setAdminOverview(expRes.adminOverview || null);
       setMessages(msgRes.messages || []);
     } catch {
       router.replace("/login");
@@ -112,7 +180,7 @@ export default function DashboardPage() {
     setDescription("");
     setAmount("");
     setPaidById(user?.userId || users[0]?.id || "");
-    setParticipantIds([]);
+    setParticipantIds(user?.userId ? [user.userId] : []);
     setShowExpenseModal(true);
   }
 
@@ -244,27 +312,52 @@ export default function DashboardPage() {
   }
 
   function getName(id: string) {
+    if (user && id === user.userId) return `${user.name} (You)`;
     return users.find((u) => u.id === id)?.name || id;
   }
 
-  const byDate: Record<string, Expense[]> = {};
-  for (const e of expenses) {
-    if (!byDate[e.date]) byDate[e.date] = [];
-    byDate[e.date].push(e);
+  function getPlainName(id: string) {
+    return users.find((u) => u.id === id)?.name || id;
   }
-  const sortedDates = Object.keys(byDate).sort((a, b) => b.localeCompare(a));
 
-  const totalSpent = expenses.reduce((s, e) => s + e.amount, 0);
-  const myNet = user && totals[user.userId] ? totals[user.userId].net : 0;
+  function formatDateSafe(d: string) {
+    try {
+      return format(new Date(d + "T12:00:00"), "d MMM yyyy");
+    } catch {
+      return d;
+    }
+  }
 
-  if (loading) {
+  function groupByDate(list: Expense[]) {
+    const map: Record<string, Expense[]> = {};
+    for (const e of list) {
+      if (!map[e.date]) map[e.date] = [];
+      map[e.date].push(e);
+    }
+    const dates = Object.keys(map).sort((a, b) => b.localeCompare(a));
+    return { map, dates };
+  }
+
+  if (loading || !myLedger) {
     return <div className="min-h-screen flex items-center justify-center text-slate-500">Loading...</div>;
   }
 
+  const myGrouped = groupByDate(myLedger.expenses);
+  const adminGrouped = adminOverview ? groupByDate(adminOverview.expenses) : null;
+  const adminTotalSpent = adminOverview
+    ? adminOverview.expenses.reduce((s, e) => s + e.amount, 0)
+    : 0;
+
+  const numericAmount = Number(amount) || 0;
+  const perHeadPreview =
+    numericAmount > 0 && participantIds.length > 0
+      ? Math.round((numericAmount / participantIds.length) * 100) / 100
+      : 0;
+
   return (
-    <div className="min-h-screen bg-slate-50 pb-10">
+    <div className="min-h-screen bg-slate-50 pb-12">
       <header className="bg-white border-b border-slate-200 sticky top-0 z-20">
-        <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
+        <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
           <div>
             <h1 className="font-bold text-lg text-slate-800">Paybhai</h1>
             <p className="text-xs text-slate-500">
@@ -291,7 +384,7 @@ export default function DashboardPage() {
                 onClick={() => router.push("/admin")}
                 className="px-2.5 py-1.5 rounded-lg hover:bg-slate-100 text-slate-600 text-sm"
               >
-                Admin
+                Settings
               </button>
             )}
             <button
@@ -304,33 +397,42 @@ export default function DashboardPage() {
         </div>
       </header>
 
-      <main className="max-w-5xl mx-auto px-4 py-6 space-y-6">
-        {/* Summary */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-            <div className="text-slate-500 text-sm mb-1">Total spent</div>
-            <div className="text-2xl font-bold">₹{totalSpent.toLocaleString("en-IN")}</div>
-          </div>
-          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-            <div className="text-slate-500 text-sm mb-1">People</div>
-            <div className="text-2xl font-bold">{users.length}</div>
-          </div>
-          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-            <div className="text-slate-500 text-sm mb-1">Your net</div>
-            <div
-              className={`text-2xl font-bold ${
-                myNet > 0.5 ? "text-emerald-600" : myNet < -0.5 ? "text-red-600" : "text-emerald-600"
+      <main className="max-w-4xl mx-auto px-4 py-5 space-y-5">
+        {/* Phone Top-Bar Push Notification Manager */}
+        <NotificationManager userId={user?.userId} onRefresh={load} />
+
+        {/* Admin View Switcher (ONLY visible to Admin; regular users NEVER see group tab) */}
+        {user?.isAdmin && adminOverview && (
+          <div className="bg-white p-1.5 rounded-xl border border-slate-200 shadow-sm grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => setActiveTab("personal")}
+              className={`flex items-center justify-center gap-2 py-2 rounded-lg text-sm font-semibold transition ${
+                activeTab === "personal"
+                  ? "bg-indigo-600 text-white shadow-sm"
+                  : "text-slate-600 hover:bg-slate-50"
               }`}
             >
-              {Math.abs(myNet) <= 0.5
-                ? "Settled ✓"
-                : `₹${Math.abs(myNet).toLocaleString("en-IN")} ${myNet > 0 ? "to receive" : "to pay"}`}
-            </div>
+              <UserIcon className="w-4 h-4" />
+              <span>My Personal Hisab</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("admin")}
+              className={`flex items-center justify-center gap-2 py-2 rounded-lg text-sm font-semibold transition ${
+                activeTab === "admin"
+                  ? "bg-indigo-600 text-white shadow-sm"
+                  : "text-slate-600 hover:bg-slate-50"
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span>All Group (Admin)</span>
+            </button>
           </div>
-        </div>
+        )}
 
-        {/* Action Buttons */}
-        <div className="flex flex-wrap items-center justify-end gap-3">
+        {/* Action Buttons (Available to ALL users so everyone can add expenses they paid for) */}
+        <div className="flex flex-wrap items-center justify-end gap-2.5">
           <button
             onClick={() => openMarkPaid()}
             className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-medium shadow-sm text-sm transition"
@@ -347,190 +449,603 @@ export default function DashboardPage() {
           </button>
         </div>
 
-        {/* SMART SETTLEMENTS - Who pays whom + 1-Tap Mark Paid */}
-        <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-100 font-semibold text-slate-700 bg-indigo-50 flex items-center justify-between">
-            <span>💸 Who should pay whom (Pending settlement)</span>
-          </div>
-          {settlements.length === 0 ? (
-            <div className="p-6 text-center text-emerald-600 font-medium">
-              ✓ All settled! No one needs to pay anyone.
-            </div>
-          ) : (
-            <div className="divide-y divide-slate-100">
-              {settlements.map((s, idx) => (
-                <div key={idx} className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-semibold text-slate-800">{s.fromName}</span>
-                    <ArrowRight className="w-4 h-4 text-slate-400" />
-                    <span className="font-semibold text-slate-800">{s.toName}</span>
-                  </div>
-                  <div className="flex items-center gap-3 ml-auto">
-                    <div className="font-bold text-indigo-600 text-lg whitespace-nowrap">
-                      ₹{s.amount.toLocaleString("en-IN")}
-                    </div>
-                    <button
-                      onClick={() => openMarkPaid(s.fromId, s.toId, s.amount)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-semibold transition"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Mark Paid</span>
-                    </button>
-                  </div>
+        {/* ===================== PERSONAL VIEW (DEFAULT & ONLY VIEW FOR USERS) ===================== */}
+        {activeTab === "personal" && (
+          <>
+            {/* Personal Summary Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+              <div className="bg-white rounded-xl border border-red-100 p-4 shadow-sm">
+                <div className="text-slate-500 text-xs font-medium uppercase tracking-wide mb-1">
+                  You Need to Pay
                 </div>
-              ))}
-            </div>
-          )}
-          <div className="px-4 py-2 bg-slate-50 text-xs text-slate-500 border-t border-slate-100">
-            When someone pays you, click <strong>Mark Paid</strong> to clear their balance automatically.
-          </div>
-        </section>
+                <div className="text-2xl font-bold text-red-600">
+                  ₹{myLedger.summary.totalToPay.toLocaleString("en-IN")}
+                </div>
+                <div className="text-xs text-slate-400 mt-1">
+                  {myLedger.toPay.length === 0
+                    ? "Nothing pending"
+                    : `To ${myLedger.toPay.length} ${myLedger.toPay.length === 1 ? "person" : "people"}`}
+                </div>
+              </div>
 
-        {/* SETTLED PAYMENTS HISTORY */}
-        <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-100 font-semibold text-slate-700 bg-emerald-50 flex items-center justify-between">
-            <span>✅ Paid / Settled History ({payments.length})</span>
-          </div>
-          {payments.length === 0 ? (
-            <div className="p-5 text-center text-slate-400 text-sm">
-              No payments recorded yet. Click &quot;Mark Paid&quot; when someone settles up.
+              <div className="bg-white rounded-xl border border-emerald-100 p-4 shadow-sm">
+                <div className="text-slate-500 text-xs font-medium uppercase tracking-wide mb-1">
+                  You Will Receive
+                </div>
+                <div className="text-2xl font-bold text-emerald-600">
+                  ₹{myLedger.summary.totalToReceive.toLocaleString("en-IN")}
+                </div>
+                <div className="text-xs text-slate-400 mt-1">
+                  {myLedger.toReceive.length === 0
+                    ? "Nothing pending"
+                    : `From ${myLedger.toReceive.length} ${
+                        myLedger.toReceive.length === 1 ? "person" : "people"
+                      }`}
+                </div>
+              </div>
+
+              <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+                <div className="text-slate-500 text-xs font-medium uppercase tracking-wide mb-1">
+                  Your Net Status
+                </div>
+                <div
+                  className={`text-2xl font-bold ${
+                    myLedger.summary.net > 0.5
+                      ? "text-emerald-600"
+                      : myLedger.summary.net < -0.5
+                      ? "text-red-600"
+                      : "text-emerald-600"
+                  }`}
+                >
+                  {Math.abs(myLedger.summary.net) <= 0.5
+                    ? "All Settled ✓"
+                    : `₹${Math.abs(myLedger.summary.net).toLocaleString("en-IN")} ${
+                        myLedger.summary.net > 0 ? "receive" : "pay"
+                      }`}
+                </div>
+                <div className="text-xs text-slate-400 mt-1">
+                  Your paid ₹{myLedger.summary.myPaid} · Your share ₹{myLedger.summary.myShare}
+                </div>
+              </div>
             </div>
-          ) : (
-            <div className="divide-y divide-slate-100">
-              {payments.map((p) => (
-                <div key={p.id} className="px-4 py-3 flex items-center justify-between gap-3 text-sm">
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[11px] font-semibold">
-                        PAID ✓
+
+            {/* 1. YOU NEED TO PAY (WITH EXACT +/- CALCULATION & REASON) */}
+            <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="px-4 py-3 border-b border-red-100 bg-red-50/70 flex items-center gap-2 font-semibold text-red-800">
+                <ArrowUpRight className="w-4 h-4" />
+                <span>You Need to Pay ({myLedger.toPay.length})</span>
+              </div>
+
+              {myLedger.toPay.length === 0 ? (
+                <div className="p-6 text-center text-emerald-600 text-sm font-medium">
+                  ✓ You don&apos;t need to pay anyone right now.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {myLedger.toPay.map((item) => (
+                    <div key={item.otherUserId} className="p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <div className="text-xs text-slate-500">Pay to</div>
+                          <div className="text-base font-bold text-slate-800">{item.otherUserName}</div>
+                        </div>
+                        <div className="flex items-center gap-3 ml-auto">
+                          <div className="text-xl font-bold text-red-600">
+                            ₹{item.amount.toLocaleString("en-IN")}
+                          </div>
+                          <button
+                            onClick={() => openMarkPaid(user?.userId, item.otherUserId, item.amount)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Mark Paid</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Exact Reason & +/- Breakdown */}
+                      <div className="bg-slate-50 rounded-xl p-3 border border-slate-100 space-y-1.5">
+                        <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1">
+                          For what (+/- Hisab)
+                        </div>
+                        {item.breakdown.map((b, idx) => (
+                          <div
+                            key={`${b.id}-${idx}`}
+                            className="flex items-start justify-between gap-2 text-xs py-1 border-b last:border-b-0 border-slate-200/60"
+                          >
+                            <div>
+                              <span className="font-medium text-slate-800">{b.description}</span>
+                              <span className="text-slate-400"> · {formatDateSafe(b.date)}</span>
+                              {b.type === "expense" && b.participantCount && (
+                                <div className="text-[11px] text-slate-500">
+                                  Total ₹{b.totalAmount} ÷ {b.participantCount} people (Paid by {b.paidByName})
+                                </div>
+                              )}
+                            </div>
+                            <div
+                              className={`font-semibold whitespace-nowrap ${
+                                b.direction === "you_owe_them" || b.direction === "they_paid_you"
+                                  ? "text-red-600"
+                                  : "text-emerald-600"
+                              }`}
+                            >
+                              {b.direction === "you_owe_them" && `+₹${b.shareAmount} (your share)`}
+                              {b.direction === "they_owe_you" && `−₹${b.shareAmount} (adjusted)`}
+                              {b.direction === "you_paid_them" && `−₹${b.shareAmount} (paid)`}
+                              {b.direction === "they_paid_you" && `+₹${b.shareAmount} (received)`}
+                            </div>
+                          </div>
+                        ))}
+                        <div className="mt-2 pt-2 border-t border-slate-200 flex items-center gap-1.5 text-xs font-semibold text-red-700">
+                          <Calculator className="w-3.5 h-3.5 shrink-0" />
+                          <span>{item.formulaText}</span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* 2. YOU WILL RECEIVE (WITH EXACT +/- CALCULATION & REASON) */}
+            <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="px-4 py-3 border-b border-emerald-100 bg-emerald-50/70 flex items-center gap-2 font-semibold text-emerald-800">
+                <ArrowDownLeft className="w-4 h-4" />
+                <span>You Will Receive ({myLedger.toReceive.length})</span>
+              </div>
+
+              {myLedger.toReceive.length === 0 ? (
+                <div className="p-6 text-center text-slate-400 text-sm">
+                  No pending amount to receive from anyone.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {myLedger.toReceive.map((item) => (
+                    <div key={item.otherUserId} className="p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <div className="text-xs text-slate-500">Receive from</div>
+                          <div className="text-base font-bold text-slate-800">{item.otherUserName}</div>
+                        </div>
+                        <div className="flex items-center gap-3 ml-auto">
+                          <div className="text-xl font-bold text-emerald-600">
+                            +₹{item.amount.toLocaleString("en-IN")}
+                          </div>
+                          <button
+                            onClick={() => openMarkPaid(item.otherUserId, user?.userId, item.amount)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-semibold transition"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Mark Received</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Exact Reason & +/- Breakdown */}
+                      <div className="bg-slate-50 rounded-xl p-3 border border-slate-100 space-y-1.5">
+                        <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1">
+                          For what (+/- Hisab)
+                        </div>
+                        {item.breakdown.map((b, idx) => (
+                          <div
+                            key={`${b.id}-${idx}`}
+                            className="flex items-start justify-between gap-2 text-xs py-1 border-b last:border-b-0 border-slate-200/60"
+                          >
+                            <div>
+                              <span className="font-medium text-slate-800">{b.description}</span>
+                              <span className="text-slate-400"> · {formatDateSafe(b.date)}</span>
+                              {b.type === "expense" && b.participantCount && (
+                                <div className="text-[11px] text-slate-500">
+                                  Total ₹{b.totalAmount} ÷ {b.participantCount} people (Paid by {b.paidByName})
+                                </div>
+                              )}
+                            </div>
+                            <div
+                              className={`font-semibold whitespace-nowrap ${
+                                b.direction === "they_owe_you" || b.direction === "you_paid_them"
+                                  ? "text-emerald-600"
+                                  : "text-red-600"
+                              }`}
+                            >
+                              {b.direction === "they_owe_you" && `+₹${b.shareAmount} (their share)`}
+                              {b.direction === "you_owe_them" && `−₹${b.shareAmount} (adjusted)`}
+                              {b.direction === "they_paid_you" && `−₹${b.shareAmount} (received)`}
+                              {b.direction === "you_paid_them" && `+₹${b.shareAmount} (sent)`}
+                            </div>
+                          </div>
+                        ))}
+                        <div className="mt-2 pt-2 border-t border-slate-200 flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+                          <Calculator className="w-3.5 h-3.5 shrink-0" />
+                          <span>{item.formulaText}</span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* 2B. SETTLED / AUTO-ADJUSTED TO ₹0 */}
+            {myLedger.settledWith && myLedger.settledWith.length > 0 && (
+              <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-100 bg-slate-50 font-semibold text-slate-700 text-sm">
+                  🤝 Settled to ₹0 ({myLedger.settledWith.length})
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {myLedger.settledWith.map((item) => (
+                    <div key={item.otherUserId} className="px-4 py-3 flex items-center justify-between gap-2 text-xs">
+                      <div>
+                        <div className="font-semibold text-slate-800 text-sm">{item.otherUserName}</div>
+                        <div className="text-slate-500 mt-0.5">{item.formulaText}</div>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 font-semibold whitespace-nowrap">
+                        Settled ₹0 ✓
                       </span>
-                      <span className="font-semibold text-slate-800">{getName(p.fromId)}</span>
-                      <span className="text-slate-400">paid</span>
-                      <span className="font-semibold text-slate-800">{getName(p.toId)}</span>
                     </div>
-                    <div className="text-xs text-slate-500 mt-0.5">
-                      {format(new Date(p.date + "T12:00:00"), "d MMM yyyy")}
-                      {p.note && <span className="text-slate-400"> · {p.note}</span>}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="font-bold text-emerald-600">₹{p.amount.toLocaleString("en-IN")}</span>
-                    <button
-                      onClick={() =>
-                        setConfirmDelete({
-                          type: "payment",
-                          id: p.id,
-                          label: `payment of ₹${p.amount} (${getName(p.fromId)} → ${getName(p.toId)})`,
-                        })
-                      }
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition"
-                      title="Delete / Undo payment"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
+                  ))}
                 </div>
-              ))}
+              </section>
+            )}
+
+            {/* 3. YOUR PAID / SETTLED HISTORY */}
+            <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-100 font-semibold text-slate-700 bg-slate-50">
+                ✅ Your Paid / Received History ({myLedger.payments.length})
+              </div>
+              {myLedger.payments.length === 0 ? (
+                <div className="p-5 text-center text-slate-400 text-sm">No settled payments yet.</div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {myLedger.payments.map((p) => {
+                    const isSender = p.fromId === user?.userId;
+                    return (
+                      <div key={p.id} className="px-4 py-3 flex items-center justify-between gap-3 text-sm">
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[11px] font-semibold">
+                              {isSender ? "YOU PAID ✓" : "RECEIVED ✓"}
+                            </span>
+                            <span className="font-semibold text-slate-800">
+                              {isSender
+                                ? `Paid to ${getPlainName(p.toId)}`
+                                : `Received from ${getPlainName(p.fromId)}`}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-500 mt-0.5">
+                            {formatDateSafe(p.date)}
+                            {p.note && <span className="text-slate-400"> · {p.note}</span>}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-bold text-emerald-600">
+                            ₹{p.amount.toLocaleString("en-IN")}
+                          </span>
+                          <button
+                            onClick={() =>
+                              setConfirmDelete({
+                                type: "payment",
+                                id: p.id,
+                                label: `payment of ₹${p.amount} (${getPlainName(p.fromId)} → ${getPlainName(p.toId)})`,
+                              })
+                            }
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition"
+                            title="Delete / Undo payment"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* 4. YOUR EXPENSES ONLY */}
+            <section className="space-y-3">
+              <h2 className="font-semibold text-slate-700">
+                🧾 Your Expenses ({myLedger.expenses.length})
+              </h2>
+              {myGrouped.dates.length === 0 ? (
+                <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-slate-400 text-sm">
+                  No expenses involving you yet. Click <strong>+ Add Expense</strong> to add one.
+                </div>
+              ) : (
+                myGrouped.dates.map((d) => (
+                  <div key={d} className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+                    <div className="px-4 py-2 bg-slate-50 border-b border-slate-100 font-medium text-slate-600 text-xs">
+                      {format(new Date(d + "T12:00:00"), "EEE, d MMM yyyy")}
+                    </div>
+                    <div className="divide-y divide-slate-100">
+                      {myGrouped.map[d].map((e) => {
+                        const iPaid = e.paidById === user?.userId;
+                        const iParticipated = user ? e.participantIds.includes(user.userId) : false;
+                        const share = e.participantIds.length ? e.amount / e.participantIds.length : 0;
+                        const canModify = Boolean(user?.isAdmin || iPaid);
+                        return (
+                          <div key={e.id} className="px-4 py-3 flex items-start justify-between gap-3">
+                            <div className="min-w-0 flex-1">
+                              <div className="font-medium text-slate-800">{e.description}</div>
+                              <div className="text-xs text-slate-500 mt-0.5">
+                                {iPaid ? (
+                                  <span className="text-emerald-700 font-medium">You paid ₹{e.amount}</span>
+                                ) : (
+                                  <span>
+                                    Paid by <strong className="text-indigo-600">{getPlainName(e.paidById)}</strong> (₹
+                                    {e.amount})
+                                  </span>
+                                )}
+                                {" · "}
+                                {iParticipated ? (
+                                  <span>
+                                    Your share: <strong>₹{share.toFixed(2)}</strong> ({e.participantIds.length} people:{" "}
+                                    {e.participantIds.map(getPlainName).join(", ")})
+                                  </span>
+                                ) : (
+                                  <span>Paid for {e.participantIds.map(getPlainName).join(", ")}</span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <div className="font-bold text-slate-800 whitespace-nowrap mr-1 text-sm">
+                                ₹{e.amount.toLocaleString("en-IN")}
+                              </div>
+                              {canModify && (
+                                <>
+                                  <button
+                                    onClick={() => openEditExpense(e)}
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition"
+                                    title="Edit expense"
+                                  >
+                                    <Pencil className="w-4 h-4" />
+                                  </button>
+                                  <button
+                                    onClick={() =>
+                                      setConfirmDelete({
+                                        type: "expense",
+                                        id: e.id,
+                                        label: `"${e.description}" (₹${e.amount})`,
+                                      })
+                                    }
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition"
+                                    title="Delete expense"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))
+              )}
+            </section>
+          </>
+        )}
+
+        {/* ===================== ADMIN ALL-GROUP VIEW (ONLY FOR ADMIN) ===================== */}
+        {activeTab === "admin" && user?.isAdmin && adminOverview && adminGrouped && (
+          <>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+              <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+                <div className="text-slate-500 text-xs font-medium uppercase">Total Group Spent</div>
+                <div className="text-2xl font-bold text-slate-800 mt-1">
+                  ₹{adminTotalSpent.toLocaleString("en-IN")}
+                </div>
+              </div>
+              <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+                <div className="text-slate-500 text-xs font-medium uppercase">Total Expenses</div>
+                <div className="text-2xl font-bold text-slate-800 mt-1">{adminOverview.expenses.length}</div>
+              </div>
+              <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+                <div className="text-slate-500 text-xs font-medium uppercase">Pending Settlements</div>
+                <div className="text-2xl font-bold text-indigo-600 mt-1">{adminOverview.settlements.length}</div>
+              </div>
             </div>
-          )}
-        </section>
 
-        {/* Net balances per person */}
-        <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-100 font-semibold text-slate-700">Person-wise balance</div>
-          <div className="divide-y divide-slate-100">
-            {Object.entries(totals)
-              .sort((a, b) => b[1].net - a[1].net)
-              .map(([id, t]) => (
-                <div key={id} className="px-4 py-3 flex items-center justify-between gap-2 text-sm">
-                  <div>
-                    <div className="font-medium text-slate-800">{t.name}</div>
-                    <div className="text-slate-400 text-xs mt-0.5">
-                      paid ₹{t.paid} · share ₹{t.share}
-                      {t.sent > 0 && <span className="text-emerald-600"> · settled paid ₹{t.sent}</span>}
-                      {t.received > 0 && <span className="text-indigo-600"> · received ₹{t.received}</span>}
-                    </div>
-                  </div>
-                  <div
-                    className={`font-semibold text-right whitespace-nowrap ${
-                      t.net > 0.5 ? "text-emerald-600" : t.net < -0.5 ? "text-red-600" : "text-slate-400"
-                    }`}
-                  >
-                    {t.net > 0.5
-                      ? `+₹${t.net} (to receive)`
-                      : t.net < -0.5
-                      ? `−₹${Math.abs(t.net)} (to pay)`
-                      : "Settled ✓"}
-                  </div>
+            {/* All Pending Pairwise Settlements */}
+            <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-100 font-semibold text-slate-700 bg-indigo-50">
+                💸 All Pending Settlements (Person-to-Person)
+              </div>
+              {adminOverview.settlements.length === 0 ? (
+                <div className="p-6 text-center text-emerald-600 font-medium text-sm">
+                  ✓ Everyone is settled!
                 </div>
-              ))}
-          </div>
-        </section>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {adminOverview.settlements.map((s, idx) => (
+                    <div key={idx} className="p-4 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2 font-semibold text-slate-800">
+                          <span>{s.fromName}</span>
+                          <ArrowRight className="w-4 h-4 text-slate-400" />
+                          <span>{s.toName}</span>
+                        </div>
+                        <div className="flex items-center gap-3 ml-auto">
+                          <div className="font-bold text-indigo-600 text-lg">
+                            ₹{s.amount.toLocaleString("en-IN")}
+                          </div>
+                          <button
+                            onClick={() => openMarkPaid(s.fromId, s.toId, s.amount)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-semibold"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Mark Paid</span>
+                          </button>
+                        </div>
+                      </div>
+                      <div className="bg-slate-50 rounded-lg p-2.5 text-xs space-y-1">
+                        {s.breakdown.map((b, i) => (
+                          <div key={`${b.id}-${i}`} className="flex justify-between gap-2 text-slate-600">
+                            <span>
+                              {formatDateSafe(b.date)} · {b.description}
+                            </span>
+                            <span
+                              className={`font-medium whitespace-nowrap ${
+                                b.effect === "increases_debt" ? "text-red-600" : "text-emerald-600"
+                              }`}
+                            >
+                              {b.effect === "increases_debt" ? `+₹${b.amount}` : `−₹${b.amount}`}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
 
-        {/* Expenses list with Edit & Delete (Full CRUD) */}
-        <section className="space-y-4">
-          <h2 className="font-semibold text-slate-700">All Expenses ({expenses.length})</h2>
-          {sortedDates.length === 0 && <div className="text-center text-slate-400 py-10">No expenses yet</div>}
-          {sortedDates.map((d) => (
-            <div key={d} className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-              <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-100 font-medium text-slate-600 text-sm">
-                {format(new Date(d + "T12:00:00"), "EEE, d MMM yyyy")}
+            {/* All Members Summary */}
+            <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-100 font-semibold text-slate-700">
+                👥 All Members Summary (Admin Only)
               </div>
               <div className="divide-y divide-slate-100">
-                {byDate[d].map((e) => (
-                  <div key={e.id} className="px-4 py-3 flex items-start justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <div className="font-medium text-slate-800">{e.description}</div>
-                      <div className="text-xs text-slate-500 mt-0.5">
-                        Paid by <span className="text-indigo-600 font-medium">{getName(e.paidById)}</span>
-                        {" · "}Shared by: {e.participantIds.map((id) => getName(id)).join(", ")}
-                        <span className="text-slate-400">
-                          {" "}
-                          (₹{(e.amount / e.participantIds.length).toFixed(0)} each)
-                        </span>
+                {Object.entries(adminOverview.totals)
+                  .sort((a, b) => b[1].net - a[1].net)
+                  .map(([id, t]) => (
+                    <div key={id} className="px-4 py-3 flex items-center justify-between gap-2 text-sm">
+                      <div>
+                        <div className="font-medium text-slate-800">{t.name}</div>
+                        <div className="text-xs text-slate-400">
+                          paid ₹{t.paid} · share ₹{t.share}
+                          {t.sent > 0 && ` · settled paid ₹${t.sent}`}
+                          {t.received > 0 && ` · received ₹${t.received}`}
+                        </div>
+                      </div>
+                      <div
+                        className={`font-semibold whitespace-nowrap ${
+                          t.net > 0.5 ? "text-emerald-600" : t.net < -0.5 ? "text-red-600" : "text-slate-400"
+                        }`}
+                      >
+                        {t.net > 0.5
+                          ? `+₹${t.net} (receive)`
+                          : t.net < -0.5
+                          ? `−₹${Math.abs(t.net)} (pay)`
+                          : "Settled ✓"}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <div className="font-bold text-slate-800 whitespace-nowrap mr-1">
-                        ₹{e.amount.toLocaleString("en-IN")}
+                  ))}
+              </div>
+            </section>
+
+            {/* All Group Payments */}
+            <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-100 font-semibold text-slate-700 bg-emerald-50">
+                ✅ All Group Payments ({adminOverview.payments.length})
+              </div>
+              {adminOverview.payments.length === 0 ? (
+                <div className="p-5 text-center text-slate-400 text-sm">No payments recorded yet.</div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {adminOverview.payments.map((p) => (
+                    <div key={p.id} className="px-4 py-3 flex items-center justify-between gap-3 text-sm">
+                      <div>
+                        <div className="font-medium text-slate-800">
+                          {getPlainName(p.fromId)} → {getPlainName(p.toId)}
+                        </div>
+                        <div className="text-xs text-slate-400">
+                          {formatDateSafe(p.date)}
+                          {p.note ? ` · ${p.note}` : ""}
+                        </div>
                       </div>
-                      <button
-                        onClick={() => openEditExpense(e)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition"
-                        title="Edit expense"
-                      >
-                        <Pencil className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={() =>
-                          setConfirmDelete({
-                            type: "expense",
-                            id: e.id,
-                            label: `"${e.description}" (₹${e.amount})`,
-                          })
-                        }
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition"
-                        title="Delete expense"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-emerald-600">₹{p.amount.toLocaleString("en-IN")}</span>
+                        <button
+                          onClick={() =>
+                            setConfirmDelete({
+                              type: "payment",
+                              id: p.id,
+                              label: `payment ₹${p.amount} (${getPlainName(p.fromId)} → ${getPlainName(p.toId)})`,
+                            })
+                          }
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* All Group Expenses */}
+            <section className="space-y-3">
+              <h2 className="font-semibold text-slate-700">
+                All Group Expenses ({adminOverview.expenses.length})
+              </h2>
+              {adminGrouped.dates.length === 0 ? (
+                <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-slate-400 text-sm">
+                  No expenses entered yet. Click <strong>+ Add Expense</strong> to start entering new data.
+                </div>
+              ) : (
+                adminGrouped.dates.map((d) => (
+                  <div key={d} className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+                    <div className="px-4 py-2 bg-slate-50 border-b border-slate-100 font-medium text-slate-600 text-xs">
+                      {format(new Date(d + "T12:00:00"), "EEE, d MMM yyyy")}
+                    </div>
+                    <div className="divide-y divide-slate-100">
+                      {adminGrouped.map[d].map((e) => (
+                        <div key={e.id} className="px-4 py-3 flex items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="font-medium text-slate-800">{e.description}</div>
+                            <div className="text-xs text-slate-500 mt-0.5">
+                              Paid by <strong className="text-indigo-600">{getPlainName(e.paidById)}</strong>
+                              {" · "}Shared by: {e.participantIds.map(getPlainName).join(", ")}
+                              <span className="text-slate-400">
+                                {" "}
+                                (₹{(e.amount / e.participantIds.length).toFixed(2)} each)
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <div className="font-bold text-slate-800 mr-1 text-sm">
+                              ₹{e.amount.toLocaleString("en-IN")}
+                            </div>
+                            <button
+                              onClick={() => openEditExpense(e)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50"
+                              title="Edit"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={() =>
+                                setConfirmDelete({
+                                  type: "expense",
+                                  id: e.id,
+                                  label: `"${e.description}" (₹${e.amount})`,
+                                })
+                              }
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
+                              title="Delete"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   </div>
-                ))}
-              </div>
-            </div>
-          ))}
-        </section>
+                ))
+              )}
+            </section>
+          </>
+        )}
       </main>
 
-      {/* Add / Edit Expense Modal */}
+      {/* Add / Edit Expense Modal (with Live Split Preview) */}
       {showExpenseModal && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 p-4">
           <div className="bg-white rounded-2xl w-full max-w-lg shadow-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
-              <h3 className="font-semibold text-lg">
-                {editingExpenseId ? "Edit Expense" : "Add Expense"}
-              </h3>
+              <h3 className="font-semibold text-lg">{editingExpenseId ? "Edit Expense" : "Add Expense"}</h3>
               <button
                 onClick={() => setShowExpenseModal(false)}
                 className="text-slate-400 hover:text-slate-600 p-1"
@@ -550,12 +1065,14 @@ export default function DashboardPage() {
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Description</label>
+                <label className="block text-sm font-medium text-slate-700 mb-1">
+                  Description (Sanu / For what?)
+                </label>
                 <input
                   type="text"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="e.g. Cab / Train / Riksha"
+                  placeholder="e.g. Train BRC → GDA / Riksha / Tea / Lunch"
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 outline-none focus:border-indigo-500"
                   required
                 />
@@ -568,6 +1085,7 @@ export default function DashboardPage() {
                   step="any"
                   value={amount}
                   onChange={(e) => setAmount(e.target.value)}
+                  placeholder="e.g. 130"
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 outline-none focus:border-indigo-500"
                   required
                 />
@@ -582,16 +1100,14 @@ export default function DashboardPage() {
                 >
                   {users.map((u) => (
                     <option key={u.id} value={u.id}>
-                      {u.name}
+                      {getName(u.id)}
                     </option>
                   ))}
                 </select>
               </div>
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <label className="text-sm font-medium text-slate-700">
-                    Who will share this cost?
-                  </label>
+                  <label className="text-sm font-medium text-slate-700">Who was with you / shared this?</label>
                   <div className="flex gap-2 text-xs">
                     <button
                       type="button"
@@ -628,24 +1144,49 @@ export default function DashboardPage() {
                   ))}
                 </div>
               </div>
+
+              {/* Live Split Calculation Preview */}
+              {perHeadPreview > 0 && (
+                <div className="bg-indigo-50 border border-indigo-100 rounded-xl p-3 text-xs text-indigo-900 space-y-1">
+                  <div className="font-semibold">
+                    Live Split: ₹{numericAmount} ÷ {participantIds.length}{" "}
+                    {participantIds.length === 1 ? "person" : "people"} = ₹{perHeadPreview} each
+                  </div>
+                  <div className="text-indigo-700">
+                    {participantIds.filter((id) => id !== paidById).length > 0 ? (
+                      <>
+                        {participantIds
+                          .filter((id) => id !== paidById)
+                          .map((id) => getPlainName(id))
+                          .join(", ")}{" "}
+                        will owe ₹{perHeadPreview} each to <strong>{getPlainName(paidById)}</strong> (auto +/- with
+                        previous hisab).
+                      </>
+                    ) : (
+                      <>Self expense (no one else owes anything).</>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <button
                 type="submit"
                 disabled={savingExpense}
                 className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold disabled:opacity-60"
               >
-                {savingExpense ? "Saving..." : editingExpenseId ? "Update Expense" : "Add Expense"}
+                {savingExpense ? "Saving..." : editingExpenseId ? "Update Expense" : "Save Expense & Notify"}
               </button>
             </form>
           </div>
         </div>
       )}
 
-      {/* Record Payment (Mark Paid) Modal */}
+      {/* Record Payment Modal */}
       {showPayModal && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 p-4">
           <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
-              <h3 className="font-semibold text-lg text-slate-800">Record Payment (Mark Paid)</h3>
+              <h3 className="font-semibold text-lg text-slate-800">Record Payment</h3>
               <button onClick={() => setShowPayModal(false)} className="text-slate-400 hover:text-slate-600 p-1">
                 <X className="w-5 h-5" />
               </button>
@@ -661,7 +1202,7 @@ export default function DashboardPage() {
                 >
                   {users.map((u) => (
                     <option key={u.id} value={u.id}>
-                      {u.name}
+                      {getName(u.id)}
                     </option>
                   ))}
                 </select>
@@ -676,7 +1217,7 @@ export default function DashboardPage() {
                 >
                   {users.map((u) => (
                     <option key={u.id} value={u.id}>
-                      {u.name}
+                      {getName(u.id)}
                     </option>
                   ))}
                 </select>
@@ -721,7 +1262,7 @@ export default function DashboardPage() {
                 disabled={savingPayment}
                 className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold disabled:opacity-60"
               >
-                {savingPayment ? "Recording..." : "✓ Confirm Payment Received"}
+                {savingPayment ? "Recording..." : "✓ Confirm Payment & Notify"}
               </button>
             </form>
           </div>
@@ -771,7 +1312,7 @@ export default function DashboardPage() {
               </button>
             </div>
             <div className="overflow-y-auto flex-1 p-4 space-y-3">
-              {messages.length === 0 && <div className="text-center text-slate-400 py-8">No messages</div>}
+              {messages.length === 0 && <div className="text-center text-slate-400 py-8">No messages yet</div>}
               {messages.map((m) => (
                 <div key={m.id} className="bg-slate-50 rounded-xl p-3 border border-slate-100">
                   <div className="font-medium text-slate-800 text-sm">{m.title}</div>

@@ -1,11 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { getPayments, addPayment, getUsers, getSettings, addMessage } from "@/lib/db";
+import { sendPushToUsers } from "@/lib/push";
+
+export const runtime = "nodejs";
 
 export async function GET() {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  return NextResponse.json({ payments: getPayments() });
+  const all = getPayments();
+  const visible = user.isAdmin ? all : all.filter((p) => p.fromId === user.userId || p.toId === user.userId);
+  return NextResponse.json({ payments: visible });
 }
 
 export async function POST(req: NextRequest) {
@@ -20,6 +25,10 @@ export async function POST(req: NextRequest) {
     if (fromId === toId) {
       return NextResponse.json({ error: "Payer and receiver cannot be the same person" }, { status: 400 });
     }
+    if (!user.isAdmin && fromId !== user.userId && toId !== user.userId) {
+      return NextResponse.json({ error: "You can only record payments involving you" }, { status: 403 });
+    }
+
     const payment = addPayment({
       date,
       fromId,
@@ -33,12 +42,17 @@ export async function POST(req: NextRequest) {
       const users = getUsers();
       const fromUser = users.find((u) => u.id === fromId);
       const toUser = users.find((u) => u.id === toId);
+      const involved = Array.from(new Set([fromId, toId]));
+      const title = `Paybhai · ₹${payment.amount} Settled ✓`;
+      const msgBody = `${fromUser?.name || "Someone"} paid ₹${payment.amount} to ${toUser?.name || "Someone"}${payment.note ? ` (${payment.note})` : ""}.`;
       addMessage({
-        toUserIds: Array.from(new Set([fromId, toId])),
+        toUserIds: involved,
         fromUserId: user.userId,
-        title: "Payment settled ✓",
-        body: `${fromUser?.name || "Someone"} paid ₹${payment.amount} to ${toUser?.name || "Someone"} on ${payment.date}${payment.note ? ` (${payment.note})` : ""}.`,
+        title,
+        body: msgBody,
       });
+      const notifyTargets = involved.filter((uid) => uid !== user.userId);
+      await sendPushToUsers(notifyTargets, { title, body: msgBody, url: "/dashboard" });
     }
 
     return NextResponse.json({ ok: true, payment });

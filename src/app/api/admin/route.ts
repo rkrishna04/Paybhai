@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
-import { getSessions, getSettings, setNotificationsEnabled, getUsers } from "@/lib/db";
+import { getSessions, getSettings, setNotificationsEnabled, getUsers, clearAllTransactions } from "@/lib/db";
 
 export async function GET() {
   const user = await getCurrentUser();
@@ -21,4 +21,11 @@ export async function PATCH(req: NextRequest) {
     setNotificationsEnabled(body.notificationsEnabled);
   }
   return NextResponse.json({ ok: true, settings: getSettings() });
+}
+
+export async function DELETE() {
+  const user = await getCurrentUser();
+  if (!user || !user.isAdmin) return NextResponse.json({ error: "Admin only" }, { status: 403 });
+  clearAllTransactions();
+  return NextResponse.json({ ok: true });
 }

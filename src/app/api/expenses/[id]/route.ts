@@ -1,17 +1,28 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
-import { updateExpense, deleteExpense, getSettings, getUsers, addMessage } from "@/lib/db";
+import { getExpenseById, updateExpense, deleteExpense, getSettings, getUsers, addMessage } from "@/lib/db";
+import { sendPushToUsers } from "@/lib/push";
+
+export const runtime = "nodejs";
 
 export async function PUT(req: NextRequest, context: { params: { id: string } }) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   try {
     const { id } = await Promise.resolve(context.params);
+    const existing = getExpenseById(id);
+    if (!existing) return NextResponse.json({ error: "Expense not found" }, { status: 404 });
+
+    if (!user.isAdmin && existing.paidById !== user.userId) {
+      return NextResponse.json({ error: "Only Admin or the person who paid can edit this" }, { status: 403 });
+    }
+
     const body = await req.json();
     const { date, description, amount, paidById, participantIds } = body;
     if (!date || !description || !amount || Number(amount) <= 0 || !paidById || !participantIds?.length) {
       return NextResponse.json({ error: "Missing or invalid required fields" }, { status: 400 });
     }
+
     const updated = updateExpense(id, {
       date,
       description: String(description).trim(),
@@ -25,13 +36,18 @@ export async function PUT(req: NextRequest, context: { params: { id: string } })
     if (settings.notificationsEnabled) {
       const users = getUsers();
       const payer = users.find((u) => u.id === paidById);
+      const involved = Array.from(new Set([...participantIds, paidById]));
+      const title = "Paybhai · Expense Updated";
+      const msgBody = `${user.name} updated "${updated.description}" to ₹${updated.amount} (paid by ${payer?.name || "Someone"}).`;
       addMessage({
-        toUserIds: participantIds,
+        toUserIds: involved,
         fromUserId: user.userId,
-        title: "Expense updated",
-        body: `${user.name} updated "${updated.description}" to ₹${updated.amount} (paid by ${payer?.name || "Someone"}) on ${updated.date}.`,
+        title,
+        body: msgBody,
         expenseId: updated.id,
       });
+      const notifyTargets = involved.filter((uid) => uid !== user.userId);
+      await sendPushToUsers(notifyTargets, { title, body: msgBody, url: "/dashboard" });
     }
     return NextResponse.json({ ok: true, expense: updated });
   } catch (e) {
@@ -45,17 +61,29 @@ export async function DELETE(_req: NextRequest, context: { params: { id: string 
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   try {
     const { id } = await Promise.resolve(context.params);
+    const existing = getExpenseById(id);
+    if (!existing) return NextResponse.json({ error: "Expense not found" }, { status: 404 });
+
+    if (!user.isAdmin && existing.paidById !== user.userId) {
+      return NextResponse.json({ error: "Only Admin or the person who paid can delete this" }, { status: 403 });
+    }
+
     const removed = deleteExpense(id);
     if (!removed) return NextResponse.json({ error: "Expense not found" }, { status: 404 });
 
     const settings = getSettings();
     if (settings.notificationsEnabled) {
+      const involved = Array.from(new Set([...removed.participantIds, removed.paidById]));
+      const title = "Paybhai · Expense Deleted";
+      const msgBody = `${user.name} deleted "${removed.description}" (₹${removed.amount}). Balances updated.`;
       addMessage({
-        toUserIds: removed.participantIds,
+        toUserIds: involved,
         fromUserId: user.userId,
-        title: "Expense deleted",
-        body: `${user.name} deleted expense "${removed.description}" (₹${removed.amount} on ${removed.date}).`,
+        title,
+        body: msgBody,
       });
+      const notifyTargets = involved.filter((uid) => uid !== user.userId);
+      await sendPushToUsers(notifyTargets, { title, body: msgBody, url: "/dashboard" });
     }
     return NextResponse.json({ ok: true, removed });
   } catch (e) {

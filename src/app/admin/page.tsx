@@ -14,6 +14,7 @@ export default function AdminPage() {
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [clearing, setClearing] = useState(false);
 
   useEffect(() => {
     async function load() {
@@ -41,6 +42,20 @@ export default function AdminPage() {
     setSaving(false);
   }
 
+  async function handleClearAllData() {
+    if (!confirm("Delete ALL expenses, payments, and notifications? Users will stay intact.")) return;
+    setClearing(true);
+    try {
+      const res = await fetch("/api/admin", { method: "DELETE" });
+      if (res.ok) {
+        alert("All old expenses and payments cleared!");
+        router.push("/dashboard");
+      }
+    } finally {
+      setClearing(false);
+    }
+  }
+
   function formatDuration(sec?: number) {
     if (sec === undefined || sec === null) return "Active now";
     if (sec < 60) return `${sec}s`;
@@ -58,7 +73,7 @@ export default function AdminPage() {
         <div className="max-w-5xl mx-auto px-4 py-3 flex items-center gap-3">
           <button onClick={() => router.push("/dashboard")} className="px-3 py-1.5 rounded-lg hover:bg-slate-100 text-slate-600 text-sm">← Back</button>
           <div>
-            <h1 className="font-bold text-lg text-slate-800">Admin Panel</h1>
+            <h1 className="font-bold text-lg text-slate-800">Admin Settings</h1>
             <p className="text-xs text-slate-500">Krishna only</p>
           </div>
         </div>
@@ -66,20 +81,36 @@ export default function AdminPage() {
 
       <main className="max-w-5xl mx-auto px-4 py-6 space-y-6">
         <section className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-4">
             <div>
               <div className="font-semibold text-slate-800">Contribution messages</div>
-              <div className="text-sm text-slate-500">When someone adds an expense, all participants get a message</div>
+              <div className="text-sm text-slate-500">When someone adds an expense, participants get a message</div>
             </div>
             <button onClick={toggleNotifications} disabled={saving}
-              className={`relative inline-flex h-7 w-12 items-center rounded-full transition ${notificationsEnabled ? "bg-indigo-600" : "bg-slate-300"}`}>
+              className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition ${notificationsEnabled ? "bg-indigo-600" : "bg-slate-300"}`}>
               <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${notificationsEnabled ? "translate-x-6" : "translate-x-1"}`} />
             </button>
           </div>
         </section>
 
+        <section className="bg-white rounded-xl border border-red-200 shadow-sm p-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <div className="font-semibold text-red-700">Reset All Expenses &amp; Payments</div>
+              <div className="text-sm text-slate-500">Clears all expenses and payment history (keeps user accounts)</div>
+            </div>
+            <button
+              onClick={handleClearAllData}
+              disabled={clearing}
+              className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-semibold transition disabled:opacity-60 whitespace-nowrap"
+            >
+              {clearing ? "Clearing..." : "Clear All Data"}
+            </button>
+          </div>
+        </section>
+
         <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-100 font-semibold text-slate-700">Login history & stay time</div>
+          <div className="px-4 py-3 border-b border-slate-100 font-semibold text-slate-700">Login history &amp; stay time</div>
           {sessions.length === 0 ? (
             <div className="p-8 text-center text-slate-400">No logins yet</div>
           ) : (
@@ -101,7 +132,6 @@ export default function AdminPage() {
             </div>
           )}
         </section>
-        <div className="text-xs text-slate-400 text-center">Only you (Krishna) can see this page.</div>
       </main>
     </div>
   );
