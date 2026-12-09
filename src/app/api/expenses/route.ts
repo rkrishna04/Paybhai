@@ -48,11 +48,27 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const { date, description, amount, paidById, participantIds } = body;
-    if (!date || !description || !amount || Number(amount) <= 0 || !paidById || !participantIds?.length) {
+    const numericAmount = Number(amount);
+    const cleanDesc = typeof description === "string" ? description.trim() : "";
+    const uniqueParticipants: string[] = Array.isArray(participantIds)
+      ? Array.from(new Set(participantIds.map(String).filter(Boolean)))
+      : [];
+
+    if (
+      typeof date !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      !cleanDesc ||
+      !Number.isFinite(numericAmount) ||
+      numericAmount <= 0 ||
+      numericAmount > 10_000_000 ||
+      typeof paidById !== "string" ||
+      !paidById ||
+      uniqueParticipants.length === 0
+    ) {
       return NextResponse.json({ error: "Missing or invalid required fields" }, { status: 400 });
     }
 
-    if (!user.isAdmin && paidById !== user.userId && !participantIds.includes(user.userId)) {
+    if (!user.isAdmin && paidById !== user.userId && !uniqueParticipants.includes(user.userId)) {
       return NextResponse.json(
         { error: "You can only add expenses that involve you" },
         { status: 403 }
@@ -61,18 +77,18 @@ export async function POST(req: NextRequest) {
 
     const expense = await addExpense({
       date,
-      description: String(description).trim(),
-      amount: Number(amount),
+      description: cleanDesc.slice(0, 200),
+      amount: Math.round(numericAmount * 100) / 100,
       paidById,
-      participantIds,
+      participantIds: uniqueParticipants,
     });
 
     const settings = await getSettings();
     if (settings.notificationsEnabled) {
       const users = await getUsers();
       const payer = users.find((u) => u.id === paidById);
-      const share = Math.round((Number(amount) / participantIds.length) * 100) / 100;
-      const involvedIds = Array.from(new Set([...participantIds, paidById]));
+      const share = Math.round((expense.amount / uniqueParticipants.length) * 100) / 100;
+      const involvedIds = Array.from(new Set([...uniqueParticipants, paidById]));
       const notifyTargets = involvedIds.filter((id) => id !== user.userId);
 
       for (const targetId of involvedIds) {

@@ -26,6 +26,8 @@ export type Expense = {
   createdAt: string;
 };
 
+export type PaymentStatus = "pending" | "confirmed" | "rejected";
+
 export type Payment = {
   id: string;
   date: string;
@@ -33,6 +35,12 @@ export type Payment = {
   toId: string;
   amount: number;
   note?: string;
+  status: PaymentStatus;
+  createdById?: string;
+  confirmedById?: string;
+  confirmedAt?: string;
+  rejectionReason?: string;
+  idempotencyKey?: string;
   createdAt: string;
 };
 
@@ -100,6 +108,10 @@ export type PairwiseEntry = {
   theyPaidTotal: number;
   formulaText: string;
   breakdown: BreakdownItem[];
+  pendingOutgoingAmount: number;
+  pendingIncomingAmount: number;
+  pendingPayments: Payment[];
+  rejectedPayments: Payment[];
 };
 
 export type GroupPairwiseSettlement = {
@@ -167,11 +179,22 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
+function normalizePaymentStatus(val: unknown): PaymentStatus {
+  if (val === "pending" || val === "confirmed" || val === "rejected") {
+    return val;
+  }
+  return "confirmed";
+}
+
 function normalizeDB(raw: Partial<DB>): DB {
+  const rawPayments = Array.isArray(raw.payments) ? raw.payments : [];
   return {
     users: Array.isArray(raw.users) ? raw.users : [],
     expenses: Array.isArray(raw.expenses) ? raw.expenses : [],
-    payments: Array.isArray(raw.payments) ? raw.payments : [],
+    payments: rawPayments.map((p) => ({
+      ...p,
+      status: normalizePaymentStatus((p as Partial<Payment>).status),
+    })),
     sessions: Array.isArray(raw.sessions) ? raw.sessions : [],
     messages: Array.isArray(raw.messages) ? raw.messages : [],
     pushSubscriptions: Array.isArray(raw.pushSubscriptions) ? raw.pushSubscriptions : [],
@@ -214,8 +237,25 @@ async function ensureNeonSchema(sql: SqlRunner): Promise<void> {
           to_id TEXT NOT NULL,
           amount DOUBLE PRECISION NOT NULL,
           note TEXT,
+          status TEXT NOT NULL DEFAULT 'confirmed',
+          created_by_id TEXT,
+          confirmed_by_id TEXT,
+          confirmed_at TEXT,
+          rejection_reason TEXT,
+          idempotency_key TEXT,
           created_at TEXT NOT NULL
         )
+      `;
+      await sql`ALTER TABLE paybhai_payments ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'confirmed'`;
+      await sql`ALTER TABLE paybhai_payments ADD COLUMN IF NOT EXISTS created_by_id TEXT`;
+      await sql`ALTER TABLE paybhai_payments ADD COLUMN IF NOT EXISTS confirmed_by_id TEXT`;
+      await sql`ALTER TABLE paybhai_payments ADD COLUMN IF NOT EXISTS confirmed_at TEXT`;
+      await sql`ALTER TABLE paybhai_payments ADD COLUMN IF NOT EXISTS rejection_reason TEXT`;
+      await sql`ALTER TABLE paybhai_payments ADD COLUMN IF NOT EXISTS idempotency_key TEXT`;
+      await sql`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_paybhai_payments_idempotency
+        ON paybhai_payments (idempotency_key)
+        WHERE idempotency_key IS NOT NULL
       `;
       await sql`
         CREATE TABLE IF NOT EXISTS paybhai_sessions (
@@ -357,6 +397,12 @@ function mapPayment(r: AnyRow): Payment {
     toId: String(r.to_id),
     amount: Number(r.amount),
     note: r.note ? String(r.note) : undefined,
+    status: normalizePaymentStatus(r.status),
+    createdById: r.created_by_id ? String(r.created_by_id) : undefined,
+    confirmedById: r.confirmed_by_id ? String(r.confirmed_by_id) : undefined,
+    confirmedAt: r.confirmed_at ? String(r.confirmed_at) : undefined,
+    rejectionReason: r.rejection_reason ? String(r.rejection_reason) : undefined,
+    idempotencyKey: r.idempotency_key ? String(r.idempotency_key) : undefined,
     createdAt: String(r.created_at),
   };
 }
@@ -639,12 +685,14 @@ export async function deleteExpense(id: string): Promise<Expense | null> {
 }
 
 // --- SETTLEMENT PAYMENTS CRUD ---
+const PAYMENT_COLS = `id, date, from_id, to_id, amount, note, status, created_by_id, confirmed_by_id, confirmed_at, rejection_reason, idempotency_key, created_at`;
+
 export async function getPayments(): Promise<Payment[]> {
   const sql = getSql();
   if (sql) {
     await ensureNeonSchema(sql);
     const rows = (await sql`
-      SELECT id, date, from_id, to_id, amount, note, created_at
+      SELECT id, date, from_id, to_id, amount, note, status, created_by_id, confirmed_by_id, confirmed_at, rejection_reason, idempotency_key, created_at
       FROM paybhai_payments
       ORDER BY date DESC, created_at DESC
     `) as AnyRow[];
@@ -662,7 +710,7 @@ export async function getPaymentById(id: string): Promise<Payment | undefined> {
   if (sql) {
     await ensureNeonSchema(sql);
     const rows = (await sql`
-      SELECT id, date, from_id, to_id, amount, note, created_at
+      SELECT id, date, from_id, to_id, amount, note, status, created_by_id, confirmed_by_id, confirmed_at, rejection_reason, idempotency_key, created_at
       FROM paybhai_payments
       WHERE id = ${id}
       LIMIT 1
@@ -678,21 +726,49 @@ export async function addPayment(data: {
   toId: string;
   amount: number;
   note?: string;
-}): Promise<Payment> {
+  status?: PaymentStatus;
+  createdById?: string;
+  confirmedById?: string;
+  confirmedAt?: string;
+  idempotencyKey?: string;
+}): Promise<{ payment: Payment; duplicate: boolean }> {
+  const cleanKey = data.idempotencyKey?.trim() || undefined;
+  const status: PaymentStatus = data.status ?? "confirmed";
   const payment: Payment = {
     id: uuidv4(),
     date: data.date,
     fromId: data.fromId,
     toId: data.toId,
-    amount: data.amount,
+    amount: round2(data.amount),
     note: data.note?.trim() || undefined,
+    status,
+    createdById: data.createdById,
+    confirmedById: data.confirmedById,
+    confirmedAt: data.confirmedAt,
+    idempotencyKey: cleanKey,
     createdAt: new Date().toISOString(),
   };
+
   const sql = getSql();
   if (sql) {
     await ensureNeonSchema(sql);
-    await sql`
-      INSERT INTO paybhai_payments (id, date, from_id, to_id, amount, note, created_at)
+    if (cleanKey) {
+      const existingRows = (await sql`
+        SELECT id, date, from_id, to_id, amount, note, status, created_by_id, confirmed_by_id, confirmed_at, rejection_reason, idempotency_key, created_at
+        FROM paybhai_payments
+        WHERE idempotency_key = ${cleanKey}
+        LIMIT 1
+      `) as AnyRow[];
+      if (existingRows[0]) {
+        return { payment: mapPayment(existingRows[0]), duplicate: true };
+      }
+    }
+
+    const inserted = (await sql`
+      INSERT INTO paybhai_payments (
+        id, date, from_id, to_id, amount, note, status,
+        created_by_id, confirmed_by_id, confirmed_at, idempotency_key, created_at
+      )
       VALUES (
         ${payment.id},
         ${payment.date},
@@ -700,15 +776,105 @@ export async function addPayment(data: {
         ${payment.toId},
         ${payment.amount},
         ${payment.note ?? null},
+        ${payment.status},
+        ${payment.createdById ?? null},
+        ${payment.confirmedById ?? null},
+        ${payment.confirmedAt ?? null},
+        ${payment.idempotencyKey ?? null},
         ${payment.createdAt}
       )
-    `;
-    return payment;
+      ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
+      RETURNING id, date, from_id, to_id, amount, note, status, created_by_id, confirmed_by_id, confirmed_at, rejection_reason, idempotency_key, created_at
+    `) as AnyRow[];
+
+    if (inserted[0]) {
+      return { payment: mapPayment(inserted[0]), duplicate: false };
+    }
+    if (cleanKey) {
+      const replayRows = (await sql`
+        SELECT id, date, from_id, to_id, amount, note, status, created_by_id, confirmed_by_id, confirmed_at, rejection_reason, idempotency_key, created_at
+        FROM paybhai_payments
+        WHERE idempotency_key = ${cleanKey}
+        LIMIT 1
+      `) as AnyRow[];
+      if (replayRows[0]) {
+        return { payment: mapPayment(replayRows[0]), duplicate: true };
+      }
+    }
+    return { payment, duplicate: false };
   }
+
   const db = readLocalDB();
+  if (cleanKey) {
+    const existing = db.payments.find((p) => p.idempotencyKey === cleanKey);
+    if (existing) {
+      return { payment: existing, duplicate: true };
+    }
+  }
   db.payments.unshift(payment);
   writeLocalDB(db);
-  return payment;
+  return { payment, duplicate: false };
+}
+
+export async function verifyPaymentStatus(
+  id: string,
+  actorId: string,
+  action: "confirm" | "reject",
+  rejectionReason?: string
+): Promise<
+  | { ok: true; payment: Payment; alreadyProcessed: boolean }
+  | { ok: false; code: "not_found" | "conflict"; currentStatus?: PaymentStatus; payment?: Payment }
+> {
+  const targetStatus: PaymentStatus = action === "confirm" ? "confirmed" : "rejected";
+  const now = new Date().toISOString();
+  const cleanReason = action === "reject" ? rejectionReason?.trim() || undefined : undefined;
+
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const updated = (await sql`
+      UPDATE paybhai_payments
+      SET
+        status = ${targetStatus},
+        confirmed_by_id = ${actorId},
+        confirmed_at = ${now},
+        rejection_reason = ${cleanReason ?? null}
+      WHERE id = ${id} AND status = 'pending'
+      RETURNING id, date, from_id, to_id, amount, note, status, created_by_id, confirmed_by_id, confirmed_at, rejection_reason, idempotency_key, created_at
+    `) as AnyRow[];
+
+    if (updated[0]) {
+      return { ok: true, payment: mapPayment(updated[0]), alreadyProcessed: false };
+    }
+
+    const existing = await getPaymentById(id);
+    if (!existing) return { ok: false, code: "not_found" };
+    if (existing.status === targetStatus) {
+      return { ok: true, payment: existing, alreadyProcessed: true };
+    }
+    return { ok: false, code: "conflict", currentStatus: existing.status, payment: existing };
+  }
+
+  const db = readLocalDB();
+  const idx = db.payments.findIndex((p) => p.id === id);
+  if (idx === -1) return { ok: false, code: "not_found" };
+  const current = db.payments[idx];
+  if (current.status === targetStatus) {
+    return { ok: true, payment: current, alreadyProcessed: true };
+  }
+  if (current.status !== "pending") {
+    return { ok: false, code: "conflict", currentStatus: current.status, payment: current };
+  }
+  const next: Payment = {
+    ...current,
+    status: targetStatus,
+    confirmedById: actorId,
+    confirmedAt: now,
+    rejectionReason: cleanReason,
+  };
+  db.payments[idx] = next;
+  writeLocalDB(db);
+  return { ok: true, payment: next, alreadyProcessed: false };
 }
 
 export async function deletePayment(id: string): Promise<Payment | null> {
@@ -718,7 +884,7 @@ export async function deletePayment(id: string): Promise<Payment | null> {
     const rows = (await sql`
       DELETE FROM paybhai_payments
       WHERE id = ${id}
-      RETURNING id, date, from_id, to_id, amount, note, created_at
+      RETURNING id, date, from_id, to_id, amount, note, status, created_by_id, confirmed_by_id, confirmed_at, rejection_reason, idempotency_key, created_at
     `) as AnyRow[];
     return rows[0] ? mapPayment(rows[0]) : null;
   }
@@ -729,6 +895,8 @@ export async function deletePayment(id: string): Promise<Payment | null> {
   writeLocalDB(db);
   return removed;
 }
+
+void PAYMENT_COLS;
 
 // --- SESSIONS ---
 export async function startSession(
@@ -967,6 +1135,9 @@ export async function getPersonalLedger(userId: string) {
     (e) => e.paidById === userId || e.participantIds.includes(userId)
   );
   const myPayments = allPayments.filter((p) => p.fromId === userId || p.toId === userId);
+  const myConfirmedPayments = myPayments.filter((p) => p.status === "confirmed");
+  const myPendingPayments = myPayments.filter((p) => p.status === "pending");
+  const myRejectedPayments = myPayments.filter((p) => p.status === "rejected");
 
   const toPay: PairwiseEntry[] = [];
   const toReceive: PairwiseEntry[] = [];
@@ -1017,7 +1188,7 @@ export async function getPersonalLedger(userId: string) {
       }
     }
 
-    for (const pay of myPayments) {
+    for (const pay of myConfirmedPayments) {
       if (pay.fromId === userId && pay.toId === other.id) {
         netWithOther += pay.amount;
         youPaidTotal += pay.amount;
@@ -1045,9 +1216,31 @@ export async function getPersonalLedger(userId: string) {
       }
     }
 
-    if (breakdown.length === 0) continue;
+    const pairPending = myPendingPayments.filter(
+      (p) =>
+        (p.fromId === userId && p.toId === other.id) ||
+        (p.fromId === other.id && p.toId === userId)
+    );
+    const pairRejected = myRejectedPayments.filter(
+      (p) =>
+        (p.fromId === userId && p.toId === other.id) ||
+        (p.fromId === other.id && p.toId === userId)
+    );
+
+    if (breakdown.length === 0 && pairPending.length === 0 && pairRejected.length === 0) continue;
 
     breakdown.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+    const pendingOutgoingAmount = round2(
+      pairPending
+        .filter((p) => p.fromId === userId && p.toId === other.id)
+        .reduce((s, p) => s + p.amount, 0)
+    );
+    const pendingIncomingAmount = round2(
+      pairPending
+        .filter((p) => p.fromId === other.id && p.toId === userId)
+        .reduce((s, p) => s + p.amount, 0)
+    );
 
     const rTheyOwe = round2(theyOweTotal);
     const rYouOwe = round2(youOweTotal);
@@ -1065,6 +1258,10 @@ export async function getPersonalLedger(userId: string) {
       theyPaidTotal: rTheyPaid,
       formulaText,
       breakdown,
+      pendingOutgoingAmount,
+      pendingIncomingAmount,
+      pendingPayments: pairPending,
+      rejectedPayments: pairRejected,
     };
 
     if (roundedNet < -0.5) {
@@ -1090,10 +1287,15 @@ export async function getPersonalLedger(userId: string) {
 
   let mySent = 0;
   let myReceived = 0;
-  for (const p of myPayments) {
+  for (const p of myConfirmedPayments) {
     if (p.fromId === userId) mySent += p.amount;
     if (p.toId === userId) myReceived += p.amount;
   }
+
+  const pendingToConfirm = myPendingPayments.filter((p) => p.toId === userId);
+  const pendingSent = myPendingPayments.filter((p) => p.fromId === userId);
+  const pendingOutgoingTotal = round2(pendingSent.reduce((s, p) => s + p.amount, 0));
+  const pendingIncomingTotal = round2(pendingToConfirm.reduce((s, p) => s + p.amount, 0));
 
   const totalToPay = round2(toPay.reduce((s, x) => s + x.amount, 0));
   const totalToReceive = round2(toReceive.reduce((s, x) => s + x.amount, 0));
@@ -1107,10 +1309,14 @@ export async function getPersonalLedger(userId: string) {
       totalToPay,
       totalToReceive,
       net: round2(totalToReceive - totalToPay),
+      pendingOutgoingTotal,
+      pendingIncomingTotal,
     },
     toPay,
     toReceive,
     settledWith,
+    pendingToConfirm,
+    pendingSent,
     expenses: myExpenses,
     payments: myPayments,
   };
@@ -1143,6 +1349,7 @@ export async function getPersonTotals() {
   }
 
   for (const pay of payments) {
+    if (pay.status !== "confirmed") continue;
     if (totals[pay.fromId]) totals[pay.fromId].sent += pay.amount;
     if (totals[pay.toId]) totals[pay.toId].received += pay.amount;
   }
@@ -1208,6 +1415,7 @@ export async function getAllPairwiseSettlements(): Promise<GroupPairwiseSettleme
       }
 
       for (const pay of payments) {
+        if (pay.status !== "confirmed") continue;
         if (pay.fromId === a.id && pay.toId === b.id) {
           aOwesB -= pay.amount;
           items.push({

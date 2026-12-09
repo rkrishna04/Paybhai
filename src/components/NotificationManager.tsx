@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState, useCallback, useRef } from "react";
 import { Bell, BellRing, BellOff, X, CheckCircle2 } from "lucide-react";
+import { useLanguage } from "@/components/LanguageContext";
 
 type IncomingAlert = {
   id: string;
@@ -41,7 +42,7 @@ async function showSystemNotification(title: string, body: string, tag?: string)
   try {
     new Notification(title, { body, icon: "/icon-192.png" });
   } catch {
-    // Ignore on browsers requiring SW-only notifications
+    // Ignore
   }
 }
 
@@ -52,6 +53,7 @@ export default function NotificationManager({
   userId?: string;
   onRefresh?: () => void;
 }) {
+  const { t, lang } = useLanguage();
   const [supported, setSupported] = useState(true);
   const [permission, setPermission] = useState<NotificationPermission | "unsupported">("default");
   const [isIOSNotStandalone, setIsIOSNotStandalone] = useState(false);
@@ -129,7 +131,6 @@ export default function NotificationManager({
     }
   }, [syncSubscriptionWithServer]);
 
-  // Foreground / active polling fallback: pops top-bar system notification + slide-down banner for any new unread alert
   useEffect(() => {
     if (!userId || typeof window === "undefined") return;
     const storageKey = `paybhai_seen_alerts_${userId}`;
@@ -162,7 +163,7 @@ export default function NotificationManager({
           onRefresh?.();
         }
       } catch {
-        // Ignore network poll failures
+        // Ignore
       }
     }
 
@@ -184,10 +185,14 @@ export default function NotificationManager({
           "Now you will get instant top-bar notifications whenever expenses or payments change.",
           "paybhai-welcome"
         );
-        setStatusMsg("Phone top-bar notifications enabled!");
+        setStatusMsg(t.alertsActiveText);
         setTimeout(() => setStatusMsg(null), 4000);
       } else if (perm === "denied") {
-        setStatusMsg("Blocked in browser. Enable notifications in Chrome Site Settings.");
+        setStatusMsg(
+          lang === "gu"
+            ? "બ્રાઉઝરમાં બ્લોક છે — સાઇટ સેટિંગ્સમાંથી ચાલુ કરો."
+            : "Blocked in browser. Enable notifications in Site Settings."
+        );
       }
     } finally {
       setEnabling(false);
@@ -210,7 +215,7 @@ export default function NotificationManager({
       setBannerAlert({
         id: "test-" + Date.now(),
         title: "Paybhai Test Notification ✓",
-        body: "Check your phone's top notification bar!",
+        body: lang === "gu" ? "તમારા ફોનના નોટિફિકેશન બારમાં તપાસો!" : "Check your phone's top notification bar!",
       });
     } finally {
       setTesting(false);
@@ -219,21 +224,21 @@ export default function NotificationManager({
 
   return (
     <>
-      {/* Live Slide-Down Top Notification Banner (like SMS/System Popup) */}
       {bannerAlert && (
         <div className="fixed top-3 left-3 right-3 z-50 flex justify-center pointer-events-none">
-          <div className="pointer-events-auto w-full max-w-md bg-slate-900 text-white rounded-2xl shadow-2xl border border-slate-700 px-4 py-3.5 flex items-start gap-3">
-            <div className="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center shrink-0 font-bold text-base">
+          <div className="pointer-events-auto w-full max-w-md bg-[#2B2118] text-[#FAF5EA] rounded-xl shadow-2xl border-2 border-[#C7B38E] px-4 py-3.5 flex items-start gap-3">
+            <div className="w-9 h-9 rounded-lg bg-[#D99B26] text-[#2B2118] flex items-center justify-center shrink-0 font-bold font-mono-type text-base">
               ₹
             </div>
             <div className="min-w-0 flex-1">
               <div className="text-sm font-semibold leading-snug">{bannerAlert.title}</div>
-              <div className="text-xs text-slate-300 mt-0.5 leading-snug">{bannerAlert.body}</div>
+              <div className="text-xs text-[#E7D8BE] mt-0.5 leading-snug">{bannerAlert.body}</div>
             </div>
             <button
               type="button"
               onClick={() => setBannerAlert(null)}
-              className="text-slate-400 hover:text-white p-1 shrink-0"
+              aria-label={t.dismissBtn}
+              className="text-[#E7D8BE] hover:text-white p-1 shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
@@ -241,20 +246,22 @@ export default function NotificationManager({
         </div>
       )}
 
-      {/* Enable Prompt Banner (shown until enabled) */}
       {!dismissedPrompt && isIOSNotStandalone && (
-        <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 flex items-start justify-between gap-3 text-xs text-amber-900">
+        <div className="bg-[#FEF3C7] border border-[#D99B26] rounded-xl px-4 py-3 flex items-start justify-between gap-3 text-xs text-[#5E3A00]">
           <div className="flex items-start gap-2.5">
-            <Bell className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <Bell className="w-4 h-4 text-[#9A5B00] shrink-0 mt-0.5" />
             <div>
-              <strong>iPhone Phone Alerts:</strong> First tap <strong>Install App</strong> (Safari Share → Add to Home
-              Screen), then open Paybhai from Home Screen to enable top-bar notifications.
+              <strong>iPhone Alerts:</strong>{" "}
+              {lang === "gu"
+                ? "પહેલા Install App દબાવો (Safari Share → Add to Home Screen), પછી હોમ સ્ક્રીન પરથી ખોલો."
+                : "First tap Install App (Safari Share → Add to Home Screen), then open from Home Screen."}
             </div>
           </div>
           <button
             type="button"
             onClick={() => setDismissedPrompt(true)}
-            className="text-amber-500 hover:text-amber-800 p-0.5 shrink-0"
+            aria-label={t.dismissBtn}
+            className="text-[#8A5200] hover:text-[#2B2118] p-1 shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -262,14 +269,12 @@ export default function NotificationManager({
       )}
 
       {!dismissedPrompt && !isIOSNotStandalone && supported && permission === "default" && (
-        <div className="bg-indigo-600 text-white rounded-xl px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <div className="bg-[#F3DFB8] border border-[#C7A972] text-[#2B2118] rounded-xl px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <BellRing className="w-5 h-5 shrink-0" />
+            <BellRing className="w-5 h-5 text-[#1F4E5F] shrink-0" />
             <div className="text-xs sm:text-sm">
-              <div className="font-semibold">Turn ON Phone Top-Bar Notifications</div>
-              <div className="text-indigo-100 text-xs">
-                Get instant SMS-style alerts when someone adds an expense or pays you
-              </div>
+              <div className="font-semibold">{t.enableAlertsTitle}</div>
+              <div className="text-[#5E4B3B] text-xs">{t.enableAlertsSub}</div>
             </div>
           </div>
           <div className="flex items-center gap-2 ml-auto">
@@ -277,15 +282,15 @@ export default function NotificationManager({
               type="button"
               onClick={handleEnableNotifications}
               disabled={enabling}
-              className="px-3.5 py-1.5 rounded-lg bg-white text-indigo-700 hover:bg-indigo-50 text-xs font-bold transition disabled:opacity-60"
+              className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#1F4E5F] text-[#FAF5EA] hover:bg-[#163B48] text-xs font-semibold transition disabled:opacity-60"
             >
-              {enabling ? "Enabling..." : "Enable Alerts"}
+              {enabling ? "..." : t.enableAlertsBtn}
             </button>
             <button
               type="button"
               onClick={() => setDismissedPrompt(true)}
-              className="p-1 text-indigo-200 hover:text-white"
-              title="Dismiss"
+              aria-label={t.dismissBtn}
+              className="p-1.5 text-[#5E4B3B] hover:text-[#2B2118]"
             >
               <X className="w-4 h-4" />
             </button>
@@ -294,34 +299,39 @@ export default function NotificationManager({
       )}
 
       {!dismissedPrompt && !isIOSNotStandalone && permission === "denied" && (
-        <div className="bg-slate-100 border border-slate-200 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-slate-600">
+        <div className="bg-[#F5ECD9] border border-[#D5C6AB] rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-[#5E4B3B]">
           <div className="flex items-center gap-2">
-            <BellOff className="w-4 h-4 text-slate-400 shrink-0" />
+            <BellOff className="w-4 h-4 text-[#8E7A5F] shrink-0" />
             <span>
-              Phone notifications are blocked. Tap the lock/settings icon in browser address bar →{" "}
-              <strong>Allow Notifications</strong>.
+              {lang === "gu"
+                ? "ફોન નોટિફિકેશન બંધ છે — બ્રાઉઝર સેટિંગ્સમાંથી Allow કરો."
+                : "Notifications are blocked. Tap the lock icon in browser address bar → Allow Notifications."}
             </span>
           </div>
-          <button type="button" onClick={() => setDismissedPrompt(true)} className="text-slate-400">
+          <button
+            type="button"
+            onClick={() => setDismissedPrompt(true)}
+            aria-label={t.dismissBtn}
+            className="text-[#5E4B3B] p-1"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
       )}
 
-      {/* Subtle Active Status + 1-Tap Test Button */}
       {permission === "granted" && (
-        <div className="flex items-center justify-between gap-2 bg-emerald-50/70 border border-emerald-200/80 rounded-xl px-3.5 py-2 text-xs text-emerald-800">
+        <div className="flex items-center justify-between gap-2 bg-[#E6F2EA] border border-[#A8CFB5] rounded-xl px-3.5 py-2 text-xs text-[#1F5436]">
           <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>{statusMsg || "Phone top-bar notifications are ON"}</span>
+            <CheckCircle2 className="w-4 h-4 text-[#246142] shrink-0" />
+            <span className="font-medium">{statusMsg || t.alertsActiveText}</span>
           </div>
           <button
             type="button"
             onClick={handleTestAlert}
             disabled={testing}
-            className="px-2.5 py-1 rounded-lg bg-white border border-emerald-200 hover:bg-emerald-100 text-emerald-700 font-semibold text-[11px] transition shrink-0"
+            className="min-h-[32px] px-2.5 py-1 rounded-lg bg-[#FFFDF7] border border-[#A8CFB5] hover:bg-[#D7E3D2] text-[#1F5436] font-semibold text-[11px] transition shrink-0"
           >
-            {testing ? "Sending..." : "Test Alert"}
+            {testing ? "..." : t.testAlertBtn}
           </button>
         </div>
       )}

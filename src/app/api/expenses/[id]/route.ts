@@ -19,16 +19,32 @@ export async function PUT(req: NextRequest, context: { params: { id: string } })
 
     const body = await req.json();
     const { date, description, amount, paidById, participantIds } = body;
-    if (!date || !description || !amount || Number(amount) <= 0 || !paidById || !participantIds?.length) {
+    const numericAmount = Number(amount);
+    const cleanDesc = typeof description === "string" ? description.trim() : "";
+    const uniqueParticipants: string[] = Array.isArray(participantIds)
+      ? Array.from(new Set(participantIds.map(String).filter(Boolean)))
+      : [];
+
+    if (
+      typeof date !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      !cleanDesc ||
+      !Number.isFinite(numericAmount) ||
+      numericAmount <= 0 ||
+      numericAmount > 10_000_000 ||
+      typeof paidById !== "string" ||
+      !paidById ||
+      uniqueParticipants.length === 0
+    ) {
       return NextResponse.json({ error: "Missing or invalid required fields" }, { status: 400 });
     }
 
     const updated = await updateExpense(id, {
       date,
-      description: String(description).trim(),
-      amount: Number(amount),
+      description: cleanDesc.slice(0, 200),
+      amount: Math.round(numericAmount * 100) / 100,
       paidById,
-      participantIds,
+      participantIds: uniqueParticipants,
     });
     if (!updated) return NextResponse.json({ error: "Expense not found" }, { status: 404 });
 
@@ -36,7 +52,7 @@ export async function PUT(req: NextRequest, context: { params: { id: string } })
     if (settings.notificationsEnabled) {
       const users = await getUsers();
       const payer = users.find((u) => u.id === paidById);
-      const involved = Array.from(new Set([...participantIds, paidById]));
+      const involved = Array.from(new Set([...uniqueParticipants, paidById]));
       const title = "Paybhai · Expense Updated";
       const msgBody = `${user.name} updated "${updated.description}" to ₹${updated.amount} (paid by ${payer?.name || "Someone"}).`;
       await addMessage({

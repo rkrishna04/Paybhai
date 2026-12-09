@@ -1,9 +1,10 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
+import { LanguageProvider } from "@/components/LanguageContext";
 
 export const metadata: Metadata = {
-  title: "Paybhai",
-  description: "Group trip expense tracker for Godhra",
+  title: "Paybhai · Expense Ledger",
+  description: "Group trip expense tracker & personal accounting ledger",
   manifest: "/manifest.json",
   appleWebApp: {
     capable: true,
@@ -20,10 +21,10 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#4f46e5",
+  themeColor: "#3D3024",
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
+  maximumScale: 5,
 };
 
 const pwaInitScript = `
@@ -53,10 +54,16 @@ export default function RootLayout({
   return (
     <html lang="en">
       <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        <link
+          rel="stylesheet"
+          href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=IBM+Plex+Mono:wght@400;500;600;700&family=Noto+Sans+Gujarati:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+        />
         <script dangerouslySetInnerHTML={{ __html: pwaInitScript }} />
       </head>
-      <body className="min-h-screen bg-slate-50 text-slate-900 antialiased">
-        {children}
+      <body className="min-h-screen vintage-desk text-[#2B2118] antialiased">
+        <LanguageProvider>{children}</LanguageProvider>
       </body>
     </html>
   );

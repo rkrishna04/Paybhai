@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState, useRef } from "react";
 import { Download, Share, PlusSquare, X, CheckCircle2, Smartphone, Loader2 } from "lucide-react";
+import { useLanguage } from "@/components/LanguageContext";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -14,6 +15,7 @@ declare global {
 }
 
 export default function InstallAppButton({ variant = "card" }: { variant?: "card" | "header" }) {
+  const { t, lang } = useLanguage();
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [hasApk, setHasApk] = useState(false);
   const [isIOS, setIsIOS] = useState(false);
@@ -40,13 +42,11 @@ export default function InstallAppButton({ variant = "card" }: { variant?: "card
     const inApp = /FBAN|FBAV|Instagram|Line|WhatsApp|Snapchat|wv\)/i.test(ua);
     setIsInAppBrowser(inApp);
 
-    // Check if early <head> script already captured the native install prompt
     if (window.__deferredInstallPrompt) {
       promptRef.current = window.__deferredInstallPrompt;
       setDeferredPrompt(window.__deferredInstallPrompt);
     }
 
-    // Check if a hosted Android APK file exists in /public/Paybhai.apk
     if (!iosDevice) {
       fetch("/Paybhai.apk", { method: "HEAD" })
         .then((res) => {
@@ -113,14 +113,12 @@ export default function InstallAppButton({ variant = "card" }: { variant?: "card
   }
 
   async function handleInstallClick() {
-    // 1. If native browser 1-tap PWA install prompt is ready, trigger it IMMEDIATELY
     const readyPrompt = promptRef.current || window.__deferredInstallPrompt || deferredPrompt;
     if (readyPrompt) {
       await triggerNativePrompt(readyPrompt);
       return;
     }
 
-    // 2. If Android & a real Paybhai.apk is hosted in /public, start direct APK download immediately
     if (!isIOS && hasApk) {
       const a = document.createElement("a");
       a.href = "/Paybhai.apk";
@@ -131,7 +129,6 @@ export default function InstallAppButton({ variant = "card" }: { variant?: "card
       return;
     }
 
-    // 3. On Android Chrome, wait briefly (up to 2s) in case Service Worker just finished activating
     if (!isIOS && !isInAppBrowser) {
       setInstalling(true);
       const start = Date.now();
@@ -146,15 +143,14 @@ export default function InstallAppButton({ variant = "card" }: { variant?: "card
       setInstalling(false);
     }
 
-    // 4. Fallback guide (iOS Safari or Chrome when prompt was previously dismissed/in-app browser)
     setShowGuide(true);
   }
 
   if (installedNow) {
     return variant === "card" ? (
-      <div className="mt-4 flex items-center justify-center gap-2 text-xs font-medium text-emerald-600 bg-emerald-50 border border-emerald-200 rounded-xl py-2.5 px-3">
+      <div className="mt-4 flex items-center justify-center gap-2 text-xs font-medium text-[#1F5436] bg-[#E5F2E9] border border-[#A8CFB5] rounded-xl py-2.5 px-3">
         <CheckCircle2 className="w-4 h-4" />
-        <span>Paybhai App Installing / Installed!</span>
+        <span>{lang === "gu" ? "Paybhai એપ ઇન્સ્ટોલ થઈ ગઈ ✓" : "Paybhai App Installing / Installed!"}</span>
       </div>
     ) : null;
   }
@@ -168,115 +164,135 @@ export default function InstallAppButton({ variant = "card" }: { variant?: "card
           type="button"
           onClick={handleInstallClick}
           disabled={installing}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs sm:text-sm transition shadow-sm disabled:opacity-60"
-          title="Install Paybhai App"
+          className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1.5 rounded-lg bg-[#1F4E5F] hover:bg-[#163B48] text-[#FAF5EA] font-medium text-xs transition shadow-sm disabled:opacity-60"
+          title={t.installAppFull}
         >
           {installing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-          <span>{installing ? "Installing..." : "Install App"}</span>
+          <span className="hidden sm:inline">{installing ? "..." : t.installAppBtn}</span>
         </button>
       ) : (
-        <div className="mt-5 pt-5 border-t border-slate-100">
+        <div className="mt-5 pt-5 border-t border-dashed border-[#D5C6AB]">
           <button
             type="button"
             onClick={handleInstallClick}
             disabled={installing}
-            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium transition shadow-sm disabled:opacity-60"
+            className="w-full min-h-[44px] flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#2B2118] hover:bg-[#3F3124] text-[#FAF5EA] text-sm font-medium transition shadow-sm disabled:opacity-60"
           >
-            {installing ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Smartphone className="w-4 h-4" />
-            )}
+            {installing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Smartphone className="w-4 h-4" />}
             <span>
               {installing
-                ? "Starting Install..."
+                ? lang === "gu"
+                  ? "ઇન્સ્ટોલ થાય છે..."
+                  : "Starting Install..."
                 : instantReady
-                ? "Install Paybhai App (1-Tap)"
-                : "Install Mobile App (Android & iOS)"}
+                ? t.installAppFull
+                : t.installAppFull}
             </span>
           </button>
-          <p className="text-[11px] text-slate-400 text-center mt-2">
-            {instantReady
-              ? "Ready for direct 1-tap install · No extra permissions needed"
-              : isIOS
-              ? "Works on iPhone & iPad via Safari · No App Store needed"
-              : "Direct mobile app install · Open in Chrome for 1-tap install"}
-          </p>
+          <p className="text-[11px] text-[#5E4B3B] text-center mt-2">{t.installReadyHint}</p>
         </div>
       )}
 
       {showGuide && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-2xl w-full max-w-sm shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center font-bold">
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#2B2118]/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.installAppFull}
+        >
+          <div className="bg-[#FAF5EA] border-2 border-[#C7B38E] rounded-2xl w-full max-w-sm shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-[#D5C6AB] bg-[#F3DFB8]">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-[#1F4E5F] text-[#FAF5EA] flex items-center justify-center font-bold font-mono-type">
                   ₹
                 </div>
                 <div>
-                  <h3 className="font-semibold text-slate-800 text-base">Install Paybhai App</h3>
-                  <p className="text-xs text-slate-500">
-                    {isIOS ? "For iPhone / iPad (Apple)" : "For Android Phone"}
+                  <h3 className="font-serif-editorial font-bold text-[#2B2118] text-base">{t.installAppFull}</h3>
+                  <p className="text-xs text-[#5E4B3B]">
+                    {isIOS ? "iPhone / iPad (Safari)" : "Android Phone"}
                   </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setShowGuide(false)}
-                className="p-1 text-slate-400 hover:text-slate-600 rounded-lg"
+                aria-label={t.cancelBtn}
+                className="p-2 text-[#5E4B3B] hover:text-[#2B2118] rounded-lg"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="p-5 space-y-4 text-sm text-slate-700">
+            <div className="p-5 space-y-4 text-sm text-[#2B2118]">
               {isIOS ? (
                 <>
-                  <p className="text-xs text-slate-500">
-                    Apple iPhone requires adding via <strong>Safari</strong> (2 taps, no permissions needed):
+                  <p className="text-xs text-[#5E4B3B]">
+                    {lang === "gu"
+                      ? "iPhone માં Safari બ્રાઉઝરમાં ૨ ક્લિકમાં ઇન્સ્ટોલ કરો:"
+                      : "Apple iPhone requires adding via Safari (2 taps, no extra permissions):"}
                   </p>
-                  <div className="flex items-start gap-3 bg-slate-50 p-3 rounded-xl">
-                    <div className="w-7 h-7 rounded-full bg-indigo-100 text-indigo-600 flex items-center justify-center shrink-0">
+                  <div className="flex items-start gap-3 bg-[#FFFDF7] border border-[#D5C6AB] p-3 rounded-xl">
+                    <div className="w-7 h-7 rounded-full bg-[#F3DFB8] text-[#1F4E5F] flex items-center justify-center shrink-0">
                       <Share className="w-4 h-4" />
                     </div>
                     <div>
-                      <div className="font-medium text-slate-800">1. Tap the Share button</div>
-                      <div className="text-xs text-slate-500">Bottom center of Safari screen</div>
+                      <div className="font-semibold">
+                        {lang === "gu" ? "૧. Share બટન દબાવો" : "1. Tap the Share button"}
+                      </div>
+                      <div className="text-xs text-[#5E4B3B]">
+                        {lang === "gu" ? "Safari માં નીચે વચ્ચે દેખાશે" : "Bottom center of Safari screen"}
+                      </div>
                     </div>
                   </div>
-                  <div className="flex items-start gap-3 bg-slate-50 p-3 rounded-xl">
-                    <div className="w-7 h-7 rounded-full bg-indigo-100 text-indigo-600 flex items-center justify-center shrink-0">
+                  <div className="flex items-start gap-3 bg-[#FFFDF7] border border-[#D5C6AB] p-3 rounded-xl">
+                    <div className="w-7 h-7 rounded-full bg-[#F3DFB8] text-[#1F4E5F] flex items-center justify-center shrink-0">
                       <PlusSquare className="w-4 h-4" />
                     </div>
                     <div>
-                      <div className="font-medium text-slate-800">2. Tap &quot;Add to Home Screen&quot;</div>
-                      <div className="text-xs text-slate-500">Paybhai app icon appears on your home screen</div>
+                      <div className="font-semibold">
+                        {lang === "gu" ? '૨. "Add to Home Screen" પસંદ કરો' : '2. Tap "Add to Home Screen"'}
+                      </div>
+                      <div className="text-xs text-[#5E4B3B]">
+                        {lang === "gu" ? "હોમ સ્ક્રીન પર Paybhai આઇકોન આવી જશે" : "Paybhai icon appears on your home screen"}
+                      </div>
                     </div>
                   </div>
                 </>
               ) : (
                 <>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-[#5E4B3B]">
                     {isInAppBrowser
-                      ? "You are inside an in-app browser. Open this link in Google Chrome for direct 1-tap install:"
-                      : "Chrome temporarily hid the auto-install popup (this happens if already installed or dismissed once). Quick install:"}
+                      ? lang === "gu"
+                        ? "આ લિંક Google Chrome માં ખોલો:"
+                        : "Open this link in Google Chrome for direct 1-tap install:"
+                      : lang === "gu"
+                      ? "Chrome માંથી ઇન્સ્ટોલ કરવાની સરળ રીત:"
+                      : "Quick install from Chrome menu:"}
                   </p>
-                  <div className="flex items-start gap-3 bg-slate-50 p-3 rounded-xl">
-                    <div className="w-7 h-7 rounded-full bg-indigo-100 text-indigo-600 flex items-center justify-center font-bold shrink-0">
+                  <div className="flex items-start gap-3 bg-[#FFFDF7] border border-[#D5C6AB] p-3 rounded-xl">
+                    <div className="w-7 h-7 rounded-full bg-[#F3DFB8] text-[#1F4E5F] flex items-center justify-center font-bold shrink-0">
                       ⋮
                     </div>
                     <div>
-                      <div className="font-medium text-slate-800">1. Tap Chrome menu (⋮ top right)</div>
-                      <div className="text-xs text-slate-500">Make sure you are not in Incognito mode</div>
+                      <div className="font-semibold">
+                        {lang === "gu" ? "૧. ઉપર જમણે ⋮ મેનૂ દબાવો" : "1. Tap Chrome menu (⋮ top right)"}
+                      </div>
+                      <div className="text-xs text-[#5E4B3B]">
+                        {lang === "gu" ? "સાદી વિન્ડોમાં ખોલેલું રાખો" : "Make sure you are not in Incognito mode"}
+                      </div>
                     </div>
                   </div>
-                  <div className="flex items-start gap-3 bg-slate-50 p-3 rounded-xl">
-                    <div className="w-7 h-7 rounded-full bg-indigo-100 text-indigo-600 flex items-center justify-center shrink-0">
+                  <div className="flex items-start gap-3 bg-[#FFFDF7] border border-[#D5C6AB] p-3 rounded-xl">
+                    <div className="w-7 h-7 rounded-full bg-[#F3DFB8] text-[#1F4E5F] flex items-center justify-center shrink-0">
                       <Download className="w-4 h-4" />
                     </div>
                     <div>
-                      <div className="font-medium text-slate-800">2. Tap &quot;Add to Home screen&quot; → &quot;Install&quot;</div>
-                      <div className="text-xs text-slate-500">Installs directly like an Android app</div>
+                      <div className="font-semibold">
+                        {lang === "gu" ? '૨. "Add to Home screen" → "Install"' : '2. Tap "Add to Home screen" → "Install"'}
+                      </div>
+                      <div className="text-xs text-[#5E4B3B]">
+                        {lang === "gu" ? "મોબાઇલ એપની જેમ સીધું ઇન્સ્ટોલ થશે" : "Installs directly like an Android app"}
+                      </div>
                     </div>
                   </div>
                 </>
@@ -285,9 +301,9 @@ export default function InstallAppButton({ variant = "card" }: { variant?: "card
               <button
                 type="button"
                 onClick={() => setShowGuide(false)}
-                className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold transition"
+                className="w-full min-h-[44px] py-2.5 rounded-xl bg-[#1F4E5F] hover:bg-[#163B48] text-[#FAF5EA] font-semibold transition"
               >
-                Got it
+                {lang === "gu" ? "સમજાયું" : "Got it"}
               </button>
             </div>
           </div>

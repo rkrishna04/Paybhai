@@ -2,9 +2,13 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import InstallAppButton from "@/components/InstallAppButton";
+import { LanguageTogglePill, useLanguage } from "@/components/LanguageContext";
+import { BotanicalSprigSVG, PaperclipAccent, VintageCoinSVG } from "@/components/VintageArtwork";
+import { LANG_PROMPT_SESSION_KEY } from "@/lib/i18n";
 
 export default function LoginPage() {
   const router = useRouter();
+  const { t } = useLanguage();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -26,59 +30,106 @@ export default function LoginPage() {
         setLoading(false);
         return;
       }
+      if (typeof window !== "undefined") {
+        window.sessionStorage.setItem(LANG_PROMPT_SESSION_KEY, "1");
+      }
       router.replace("/dashboard");
     } catch {
-      setError("Network error");
+      setError(t.networkError);
       setLoading(false);
     }
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-indigo-50 via-white to-cyan-50 px-4">
-      <div className="w-full max-w-md bg-white rounded-2xl shadow-xl border border-slate-100 p-8">
-        <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-14 h-14 rounded-full bg-indigo-100 text-indigo-600 text-2xl font-bold mb-3">
-            ₹
-          </div>
-          <h1 className="text-2xl font-bold text-slate-800">Paybhai</h1>
-          <p className="text-slate-500 text-sm mt-1">Group trip expense tracker</p>
+    <div className="min-h-screen flex items-center justify-center px-4 py-8">
+      <div className="relative w-full max-w-md ledger-card ledger-paper rounded-2xl border-2 border-[#C7B38E] shadow-[0_14px_38px_rgba(43,33,24,0.16)] p-6 sm:p-8 overflow-hidden">
+        {/* Decorative top manila binding strip */}
+        <div className="absolute inset-x-0 top-0 h-2 bg-gradient-to-r from-[#C65B3F] via-[#D99B26] to-[#4A7C59]" />
+
+        {/* Paperclip & botanical sprig */}
+        <div className="pointer-events-none absolute top-3 right-5 text-[#7A6A55] opacity-70">
+          <PaperclipAccent className="w-5 h-10" />
         </div>
-        <form onSubmit={handleSubmit} className="space-y-5">
+        <div className="pointer-events-none absolute -bottom-4 -left-4 text-[#4A7C59] opacity-20">
+          <BotanicalSprigSVG className="w-28 h-28" />
+        </div>
+
+        <div className="flex justify-end mb-2 relative z-10 pr-6">
+          <LanguageTogglePill />
+        </div>
+
+        <div className="text-center mb-7 relative z-10">
+          <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl border-2 border-dashed border-[#8E734A] bg-[#F3DFB8] text-[#7A4B12] mb-3 shadow-sm">
+            <VintageCoinSVG className="w-9 h-9" />
+          </div>
+          <h1 className="font-serif-editorial text-3xl font-bold text-[#2B2118] tracking-tight">
+            {t.appName}
+          </h1>
+          <p className="text-[#5E4B3B] text-sm mt-1">{t.loginWelcome}</p>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4 relative z-10">
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1.5">Username</label>
+            <label
+              htmlFor="login-username"
+              className="block text-sm font-semibold text-[#2B2118] mb-1.5"
+            >
+              {t.usernameLabel}
+            </label>
             <input
+              id="login-username"
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              className="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 outline-none"
-              placeholder="Enter username"
+              className="w-full min-h-[44px] px-4 py-2.5 rounded-xl border border-[#C7B38E] bg-[#FFFDF8] text-[#2B2118] placeholder:text-[#8E7A5F] focus:border-[#1F4E5F] focus:ring-2 focus:ring-[#1F4E5F]/20 outline-none"
+              placeholder={t.usernamePlaceholder}
               autoComplete="username"
               required
               autoFocus
             />
           </div>
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1.5">Password</label>
+            <label
+              htmlFor="login-password"
+              className="block text-sm font-semibold text-[#2B2118] mb-1.5"
+            >
+              {t.passwordLabel}
+            </label>
             <input
+              id="login-password"
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 outline-none"
+              className="w-full min-h-[44px] px-4 py-2.5 rounded-xl border border-[#C7B38E] bg-[#FFFDF8] text-[#2B2118] placeholder:text-[#8E7A5F] focus:border-[#1F4E5F] focus:ring-2 focus:ring-[#1F4E5F]/20 outline-none"
               placeholder="••••••••"
               autoComplete="current-password"
               required
             />
           </div>
-          {error && <div className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2">{error}</div>}
+          {error && (
+            <div
+              role="alert"
+              className="text-sm text-[#9A2A1D] bg-[#FBEAE6] border border-[#E7B9B0] rounded-lg px-3 py-2"
+            >
+              {error}
+            </div>
+          )}
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold transition disabled:opacity-60"
+            className="w-full min-h-[46px] py-2.5 rounded-xl bg-[#1F4E5F] hover:bg-[#163B48] text-[#FAF5EA] font-semibold transition shadow-sm disabled:opacity-60"
           >
-            {loading ? "Signing in..." : "Sign in"}
+            {loading ? t.signingInBtn : t.signInBtn}
           </button>
         </form>
-        <InstallAppButton variant="card" />
+
+        <p className="text-[11px] font-mono-type text-center text-[#5E4B3B] mt-3 relative z-10">
+          {t.loginLanguageHint}
+        </p>
+
+        <div className="relative z-10">
+          <InstallAppButton variant="card" />
+        </div>
       </div>
     </div>
   );

@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { format } from "date-fns";
 import {
@@ -9,108 +9,76 @@ import {
   Plus,
   ArrowRight,
   IndianRupee,
-  X,
   ArrowUpRight,
   ArrowDownLeft,
   ShieldCheck,
   User as UserIcon,
   Calculator,
+  Clock,
+  AlertTriangle,
+  Bell,
+  Search,
+  ChevronDown,
+  ChevronUp,
+  LayoutGrid,
+  ReceiptText,
+  FileCheck2,
+  RefreshCw,
+  XCircle,
 } from "lucide-react";
 import InstallAppButton from "@/components/InstallAppButton";
 import NotificationManager from "@/components/NotificationManager";
+import {
+  LanguageChoiceModal,
+  LanguageTogglePill,
+  triggerPostLoginLanguageCheck,
+  useLanguage,
+} from "@/components/LanguageContext";
+import {
+  PaperclipAccent,
+  StampedBadge,
+  VintageCoinSVG,
+  VintageReceiptSVG,
+} from "@/components/VintageArtwork";
+import {
+  ExpenseModal,
+  PaymentModal,
+  DeleteConfirmModal,
+  MessagesModal,
+} from "@/components/LedgerModals";
+import {
+  AdminOverview,
+  Expense,
+  Message,
+  PairwiseEntry,
+  PersonalLedger,
+  User,
+} from "@/lib/ledger-helpers";
+import { formatFormulaText, formatINR } from "@/lib/i18n";
 
-type User = { id: string; name: string; isAdmin: boolean };
-type Expense = {
-  id: string;
-  date: string;
-  description: string;
-  amount: number;
-  paidById: string;
-  participantIds: string[];
-  createdAt: string;
-};
-type Payment = {
-  id: string;
-  date: string;
-  fromId: string;
-  toId: string;
-  amount: number;
-  note?: string;
-  createdAt: string;
-};
-type BreakdownItem = {
-  type: "expense" | "payment";
-  id: string;
-  date: string;
-  description: string;
-  totalAmount: number;
-  shareAmount: number;
-  direction: "you_owe_them" | "they_owe_you" | "you_paid_them" | "they_paid_you";
-  paidByName?: string;
-  participantCount?: number;
-};
-type PairwiseEntry = {
-  otherUserId: string;
-  otherUserName: string;
-  amount: number;
-  theyOweTotal: number;
-  youOweTotal: number;
-  youPaidTotal: number;
-  theyPaidTotal: number;
-  formulaText: string;
-  breakdown: BreakdownItem[];
-};
-type PersonalLedger = {
-  summary: {
-    myPaid: number;
-    myShare: number;
-    mySent: number;
-    myReceived: number;
-    totalToPay: number;
-    totalToReceive: number;
-    net: number;
-  };
-  toPay: PairwiseEntry[];
-  toReceive: PairwiseEntry[];
-  settledWith: PairwiseEntry[];
-  expenses: Expense[];
-  payments: Payment[];
-};
-type GroupSettlement = {
-  fromId: string;
-  fromName: string;
-  toId: string;
-  toName: string;
-  amount: number;
-  breakdown: {
-    type: "expense" | "payment";
-    id: string;
-    date: string;
-    description: string;
-    amount: number;
-    effect: "increases_debt" | "reduces_debt";
-  }[];
-};
-type AdminOverview = {
-  expenses: Expense[];
-  payments: Payment[];
-  totals: Record<
-    string,
-    { paid: number; share: number; sent: number; received: number; net: number; name: string }
-  >;
-  settlements: GroupSettlement[];
-};
-type Message = { id: string; title: string; body: string; createdAt: string; readBy: string[] };
+type FolderTab = "overview" | "expenses" | "bills";
 
 export default function DashboardPage() {
   const router = useRouter();
+  const { t, lang, openPopup } = useLanguage();
+
   const [user, setUser] = useState<{ userId: string; name: string; isAdmin: boolean } | null>(null);
   const [users, setUsers] = useState<User[]>([]);
   const [myLedger, setMyLedger] = useState<PersonalLedger | null>(null);
   const [adminOverview, setAdminOverview] = useState<AdminOverview | null>(null);
-  const [activeTab, setActiveTab] = useState<"personal" | "admin">("personal");
+  const [activeView, setActiveView] = useState<"personal" | "admin">("personal");
+  const [folderTab, setFolderTab] = useState<FolderTab>("overview");
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [actionError, setActionError] = useState("");
+
+  // Expandable +/- Hisab breakdowns per otherUserId
+  const [expandedHisab, setExpandedHisab] = useState<Record<string, boolean>>({});
+
+  // Expenses filter & search
+  const [expenseFilter, setExpenseFilter] = useState<"all" | "paid" | "shared">("all");
+  const [expenseSearch, setExpenseSearch] = useState("");
 
   // Add / Edit Expense modal state
   const [showExpenseModal, setShowExpenseModal] = useState(false);
@@ -121,6 +89,7 @@ export default function DashboardPage() {
   const [paidById, setPaidById] = useState("");
   const [participantIds, setParticipantIds] = useState<string[]>([]);
   const [savingExpense, setSavingExpense] = useState(false);
+  const [expenseModalError, setExpenseModalError] = useState("");
 
   // Record Payment modal state
   const [showPayModal, setShowPayModal] = useState(false);
@@ -129,7 +98,12 @@ export default function DashboardPage() {
   const [payToId, setPayToId] = useState("");
   const [payAmount, setPayAmount] = useState("");
   const [payNote, setPayNote] = useState("");
+  const [payIdempotencyKey, setPayIdempotencyKey] = useState("");
   const [savingPayment, setSavingPayment] = useState(false);
+  const [payModalError, setPayModalError] = useState("");
+
+  // In-flight verification / cancel action lock per payment id
+  const [busyPaymentId, setBusyPaymentId] = useState<string | null>(null);
 
   // Delete confirmation modal state
   const [confirmDelete, setConfirmDelete] = useState<{
@@ -142,28 +116,50 @@ export default function DashboardPage() {
   // Notifications modal
   const [showMessages, setShowMessages] = useState(false);
 
+  const langPromptCheckedRef = useRef(false);
+
   const load = useCallback(async () => {
+    setLoadError("");
     try {
-      const me = await fetch("/api/auth/me").then((r) => r.json());
+      const meRes = await fetch("/api/auth/me");
+      if (meRes.status === 401) {
+        router.replace("/login");
+        return;
+      }
+      const me = await meRes.json();
       if (!me.user) {
         router.replace("/login");
         return;
       }
       setUser(me.user);
-      const [expRes, msgRes] = await Promise.all([
-        fetch("/api/expenses").then((r) => r.json()),
-        fetch("/api/messages").then((r) => r.json()),
+
+      if (!langPromptCheckedRef.current) {
+        langPromptCheckedRef.current = true;
+        if (triggerPostLoginLanguageCheck()) {
+          openPopup();
+        }
+      }
+
+      const [expFetch, msgFetch] = await Promise.all([
+        fetch("/api/expenses"),
+        fetch("/api/messages"),
       ]);
+      if (!expFetch.ok) {
+        throw new Error("Failed to load ledger");
+      }
+      const expRes = await expFetch.json();
+      const msgRes = msgFetch.ok ? await msgFetch.json() : { messages: [] };
+
       setUsers(expRes.users || []);
       setMyLedger(expRes.myLedger || null);
       setAdminOverview(expRes.adminOverview || null);
       setMessages(msgRes.messages || []);
     } catch {
-      router.replace("/login");
+      setLoadError(t.networkError);
     } finally {
       setLoading(false);
     }
-  }, [router]);
+  }, [router, openPopup, t.networkError]);
 
   useEffect(() => {
     load();
@@ -181,6 +177,7 @@ export default function DashboardPage() {
     setAmount("");
     setPaidById(user?.userId || users[0]?.id || "");
     setParticipantIds(user?.userId ? [user.userId] : []);
+    setExpenseModalError("");
     setShowExpenseModal(true);
   }
 
@@ -191,17 +188,15 @@ export default function DashboardPage() {
     setAmount(String(exp.amount));
     setPaidById(exp.paidById);
     setParticipantIds([...exp.participantIds]);
+    setExpenseModalError("");
     setShowExpenseModal(true);
-  }
-
-  function toggleParticipant(id: string) {
-    setParticipantIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   }
 
   async function handleSaveExpense(e: React.FormEvent) {
     e.preventDefault();
+    setExpenseModalError("");
     if (!participantIds.length) {
-      alert("Select at least one person who will share this cost");
+      setExpenseModalError(t.selectOnePersonErr);
       return;
     }
     setSavingExpense(true);
@@ -224,29 +219,39 @@ export default function DashboardPage() {
         setEditingExpenseId(null);
         await load();
       } else {
-        const d = await res.json();
-        alert(d.error || "Failed to save expense");
+        const d = await res.json().catch(() => ({}));
+        setExpenseModalError(d.error || t.actionFailedErr);
       }
+    } catch {
+      setExpenseModalError(t.networkError);
     } finally {
       setSavingExpense(false);
     }
   }
 
   function openMarkPaid(fromId?: string, toId?: string, amt?: number) {
-    const defaultFrom = fromId || users.find((u) => u.id !== user?.userId)?.id || users[0]?.id || "";
-    const defaultTo = toId || user?.userId || users[0]?.id || "";
+    const defaultFrom = fromId || user?.userId || users[0]?.id || "";
+    const defaultTo =
+      toId || users.find((u) => u.id !== defaultFrom)?.id || users[0]?.id || "";
     setPayDate(new Date().toISOString().slice(0, 10));
     setPayFromId(defaultFrom);
     setPayToId(defaultTo);
     setPayAmount(amt ? String(amt) : "");
-    setPayNote("UPI / Cash");
+    setPayNote("UPI / GPay");
+    setPayIdempotencyKey(
+      typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `pay-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    );
+    setPayModalError("");
     setShowPayModal(true);
   }
 
   async function handleSavePayment(e: React.FormEvent) {
     e.preventDefault();
+    setPayModalError("");
     if (payFromId === payToId) {
-      alert("Payer and receiver cannot be the same person");
+      setPayModalError(t.samePersonErr);
       return;
     }
     setSavingPayment(true);
@@ -260,17 +265,58 @@ export default function DashboardPage() {
           toId: payToId,
           amount: Number(payAmount),
           note: payNote,
+          idempotencyKey: payIdempotencyKey,
         }),
       });
       if (res.ok) {
         setShowPayModal(false);
         await load();
       } else {
-        const d = await res.json();
-        alert(d.error || "Failed to record payment");
+        const d = await res.json().catch(() => ({}));
+        setPayModalError(d.error || t.actionFailedErr);
       }
+    } catch {
+      setPayModalError(t.networkError);
     } finally {
       setSavingPayment(false);
+    }
+  }
+
+  async function handleVerifyPayment(paymentId: string, action: "confirm" | "reject") {
+    setActionError("");
+    setBusyPaymentId(paymentId);
+    try {
+      const res = await fetch(`/api/payments/${paymentId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        setActionError(d.error || t.actionFailedErr);
+      }
+      await load();
+    } catch {
+      setActionError(t.networkError);
+    } finally {
+      setBusyPaymentId(null);
+    }
+  }
+
+  async function handleCancelOrDismissPayment(paymentId: string) {
+    setActionError("");
+    setBusyPaymentId(paymentId);
+    try {
+      const res = await fetch(`/api/payments/${paymentId}`, { method: "DELETE" });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        setActionError(d.error || t.actionFailedErr);
+      }
+      await load();
+    } catch {
+      setActionError(t.networkError);
+    } finally {
+      setBusyPaymentId(null);
     }
   }
 
@@ -287,8 +333,9 @@ export default function DashboardPage() {
         setConfirmDelete(null);
         await load();
       } else {
-        const d = await res.json();
-        alert(d.error || "Delete failed");
+        const d = await res.json().catch(() => ({}));
+        setActionError(d.error || t.actionFailedErr);
+        setConfirmDelete(null);
       }
     } finally {
       setDeleting(false);
@@ -309,11 +356,6 @@ export default function DashboardPage() {
       }
     }
     await load();
-  }
-
-  function getName(id: string) {
-    if (user && id === user.userId) return `${user.name} (You)`;
-    return users.find((u) => u.id === id)?.name || id;
   }
 
   function getPlainName(id: string) {
@@ -338,558 +380,1346 @@ export default function DashboardPage() {
     return { map, dates };
   }
 
-  if (loading || !myLedger) {
-    return <div className="min-h-screen flex items-center justify-center text-slate-500">Loading...</div>;
+  function toggleHisabRow(key: string) {
+    setExpandedHisab((prev) => ({ ...prev, [key]: !prev[key] }));
   }
 
-  const myGrouped = groupByDate(myLedger.expenses);
+  function handleTabKeyDown(e: React.KeyboardEvent, idx: number) {
+    const order: FolderTab[] = ["overview", "expenses", "bills"];
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      setFolderTab(order[(idx + 1) % order.length]);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      setFolderTab(order[(idx - 1 + order.length) % order.length]);
+    }
+  }
+
+  // Loading Skeleton (no layout jump)
+  if (loading) {
+    return (
+      <div className="min-h-screen px-4 py-8 max-w-4xl mx-auto space-y-5">
+        <div className="h-14 rounded-xl bg-[#FAF5EA] border border-[#D5C6AB] animate-pulse" />
+        <div className="grid grid-cols-3 gap-2 max-w-sm">
+          <div className="h-11 rounded-t-xl bg-[#F3DFB8]" />
+          <div className="h-11 rounded-t-xl bg-[#F4D5C6]" />
+          <div className="h-11 rounded-t-xl bg-[#D4E1E8]" />
+        </div>
+        <div className="ledger-card ledger-paper rounded-2xl p-6 space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <div className="h-24 rounded-xl bg-[#F3EAD8] animate-pulse" />
+            <div className="h-24 rounded-xl bg-[#F3EAD8] animate-pulse" />
+            <div className="h-24 rounded-xl bg-[#F3EAD8] animate-pulse" />
+          </div>
+          <div className="h-36 rounded-xl bg-[#F3EAD8]/70 animate-pulse" />
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError && !myLedger) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4">
+        <div className="ledger-card rounded-2xl p-6 max-w-sm w-full text-center space-y-4">
+          <AlertTriangle className="w-10 h-10 text-[#B33A2B] mx-auto" />
+          <p className="text-sm text-[#2B2118] font-medium">{loadError}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true);
+              load();
+            }}
+            className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl bg-[#1F4E5F] text-[#FAF5EA] font-semibold text-sm"
+          >
+            <RefreshCw className="w-4 h-4" />
+            <span>{t.retryBtn}</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!myLedger) return null;
+
+  // Filtered expenses for Expenses tab
+  const filteredExpenses = myLedger.expenses.filter((exp) => {
+    if (expenseFilter === "paid" && exp.paidById !== user?.userId) return false;
+    if (expenseFilter === "shared" && (!user || !exp.participantIds.includes(user.userId))) return false;
+    if (expenseSearch.trim()) {
+      const q = expenseSearch.trim().toLowerCase();
+      const payerName = getPlainName(exp.paidById).toLowerCase();
+      const parts = exp.participantIds.map(getPlainName).join(" ").toLowerCase();
+      if (!exp.description.toLowerCase().includes(q) && !payerName.includes(q) && !parts.includes(q)) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const myGrouped = groupByDate(filteredExpenses);
   const adminGrouped = adminOverview ? groupByDate(adminOverview.expenses) : null;
   const adminTotalSpent = adminOverview
     ? adminOverview.expenses.reduce((s, e) => s + e.amount, 0)
     : 0;
 
-  const numericAmount = Number(amount) || 0;
-  const perHeadPreview =
-    numericAmount > 0 && participantIds.length > 0
-      ? Math.round((numericAmount / participantIds.length) * 100) / 100
-      : 0;
+  // Payments grouped for Bills tab
+  const pendingBills = myLedger.payments.filter((p) => p.status === "pending");
+  const rejectedBills = myLedger.payments.filter((p) => p.status === "rejected");
+  const confirmedBills = myLedger.payments.filter((p) => p.status === "confirmed");
+
+  const folderTabs: {
+    id: FolderTab;
+    label: string;
+    icon: React.ReactNode;
+    activeClass: string;
+    inactiveClass: string;
+    badgeCount?: number;
+    badgeAmber?: boolean;
+  }[] = [
+    {
+      id: "overview",
+      label: t.tabOverview,
+      icon: <LayoutGrid className="w-3.5 h-3.5 sm:w-4 sm:h-4" />,
+      activeClass: "bg-[#F3DFB8] text-[#2B2118] border-[#C7B38E]",
+      inactiveClass: "bg-[#E2CD9F] text-[#5E4B3B] border-[#C7B38E]/80 hover:bg-[#EAD6AC]",
+      badgeCount: myLedger.pendingToConfirm.length,
+      badgeAmber: true,
+    },
+    {
+      id: "expenses",
+      label: t.tabExpenses,
+      icon: <ReceiptText className="w-3.5 h-3.5 sm:w-4 sm:h-4" />,
+      activeClass: "bg-[#F4D5C6] text-[#2B2118] border-[#C7B38E]",
+      inactiveClass: "bg-[#E4BFB0] text-[#5E4B3B] border-[#C7B38E]/80 hover:bg-[#ECCAC0]",
+      badgeCount: myLedger.expenses.length,
+    },
+    {
+      id: "bills",
+      label: t.tabBills,
+      icon: <FileCheck2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />,
+      activeClass: "bg-[#D4E1E8] text-[#2B2118] border-[#C7B38E]",
+      inactiveClass: "bg-[#BDCDD6] text-[#3F515B] border-[#C7B38E]/80 hover:bg-[#C8D7E0]",
+      badgeCount: pendingBills.length,
+      badgeAmber: pendingBills.length > 0,
+    },
+  ];
+
+  const activeTabStripBg: Record<FolderTab, string> = {
+    overview: "bg-[#F3DFB8]",
+    expenses: "bg-[#F4D5C6]",
+    bills: "bg-[#D4E1E8]",
+  };
+
+  const renderPairwiseBreakdown = (item: PairwiseEntry, kind: "toPay" | "toReceive") => {
+    const rowKey = `${kind}-${item.otherUserId}`;
+    const defaultOpen = myLedger.toPay.length + myLedger.toReceive.length <= 3;
+    const isOpen = expandedHisab[rowKey] ?? defaultOpen;
+
+    return (
+      <div className="mt-2.5">
+        <button
+          type="button"
+          onClick={() => toggleHisabRow(rowKey)}
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5E4B3B] hover:text-[#2B2118] py-1"
+        >
+          <Calculator className="w-3.5 h-3.5" />
+          <span>
+            {t.hisabDetailsToggle} ({item.breakdown.length})
+          </span>
+          {isOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+        </button>
+
+        {isOpen && (
+          <div className="mt-2 bg-[#FAF5EA] rounded-xl p-3 border border-[#D5C6AB] space-y-1.5">
+            <div className="font-mono-type text-[10px] font-bold uppercase tracking-wider text-[#5E4B3B] mb-1">
+              {t.forWhatHisab}
+            </div>
+            {item.breakdown.map((b, idx) => {
+              const isPayment = b.type === "payment";
+              const descText = isPayment
+                ? b.direction === "you_paid_them"
+                  ? t.paymentSentDesc
+                  : t.paymentReceivedDesc
+                : b.description;
+              return (
+                <div
+                  key={`${b.id}-${idx}`}
+                  className="flex items-start justify-between gap-2 text-xs py-1.5 border-b last:border-b-0 border-[#E4D8C1]"
+                >
+                  <div>
+                    <span className="font-medium text-[#2B2118]">{descText}</span>
+                    <span className="text-[#7A6A55] font-mono-type text-[11px]">
+                      {" "}
+                      · {formatDateSafe(b.date)}
+                    </span>
+                    {b.type === "expense" && b.participantCount && (
+                      <div className="text-[11px] text-[#5E4B3B] mt-0.5">
+                        {t.totalSplitBy(b.totalAmount, b.participantCount, b.paidByName || "")}
+                      </div>
+                    )}
+                  </div>
+                  <div
+                    className={`font-mono-type font-semibold whitespace-nowrap ${
+                      kind === "toPay"
+                        ? b.direction === "you_owe_them" || b.direction === "they_paid_you"
+                          ? "text-[#9A2A1D]"
+                          : "text-[#1F5436]"
+                        : b.direction === "they_owe_you" || b.direction === "you_paid_them"
+                        ? "text-[#1F5436]"
+                        : "text-[#9A2A1D]"
+                    }`}
+                  >
+                    {kind === "toPay" ? (
+                      <>
+                        {b.direction === "you_owe_them" && t.tagYourShare(b.shareAmount)}
+                        {b.direction === "they_owe_you" && t.tagAdjusted(b.shareAmount)}
+                        {b.direction === "you_paid_them" && t.tagPaid(b.shareAmount)}
+                        {b.direction === "they_paid_you" && t.tagReceivedIn(b.shareAmount)}
+                      </>
+                    ) : (
+                      <>
+                        {b.direction === "they_owe_you" && t.tagTheirShare(b.shareAmount)}
+                        {b.direction === "you_owe_them" && t.tagAdjusted(b.shareAmount)}
+                        {b.direction === "they_paid_you" && t.tagReceivedOut(b.shareAmount)}
+                        {b.direction === "you_paid_them" && t.tagSent(b.shareAmount)}
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+            <div
+              className={`mt-2 pt-2 border-t border-dashed border-[#C7B38E] flex items-start gap-1.5 font-mono-type text-xs font-semibold ${
+                kind === "toPay" ? "text-[#9A2A1D]" : "text-[#1F5436]"
+              }`}
+            >
+              <Calculator className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>
+                {formatFormulaText(
+                  lang,
+                  item.otherUserName,
+                  item.theyOweTotal,
+                  item.youOweTotal,
+                  item.youPaidTotal,
+                  item.theyPaidTotal,
+                  item.amount,
+                  kind
+                )}
+              </span>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-12">
-      <header className="bg-white border-b border-slate-200 sticky top-0 z-20">
-        <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
-          <div>
-            <h1 className="font-bold text-lg text-slate-800">Paybhai</h1>
-            <p className="text-xs text-slate-500">
-              Hi, {user?.name}
-              {user?.isAdmin && <span className="ml-1 text-indigo-600 font-medium">(Admin)</span>}
-            </p>
+    <div className="min-h-screen pb-14">
+      {/* Language Popup right on login */}
+      <LanguageChoiceModal />
+
+      {/* Top Desk Ledger Bar */}
+      <header className="bg-[#FAF5EA]/95 backdrop-blur-sm border-b border-[#C7B38E] sticky top-0 z-30 shadow-[0_2px_8px_rgba(43,33,24,0.06)]">
+        <div className="max-w-4xl mx-auto px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl border border-dashed border-[#8E734A] bg-[#F3DFB8] text-[#7A4B12] flex items-center justify-center shrink-0">
+              <VintageCoinSVG className="w-6 h-6" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="font-serif-editorial font-bold text-base sm:text-lg text-[#2B2118] truncate leading-tight">
+                {t.appName}
+              </h1>
+              <p className="text-xs text-[#5E4B3B] truncate">
+                {t.hiPrefix} <strong className="text-[#2B2118]">{user?.name}</strong>
+                {user?.isAdmin && (
+                  <span className="ml-1.5 font-mono-type text-[10px] px-1.5 py-0.5 rounded bg-[#E7F0F2] text-[#1F4E5F] border border-[#B8CDD4]">
+                    {t.adminTag}
+                  </span>
+                )}
+              </p>
+            </div>
           </div>
-          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap justify-end">
+
+          <div className="flex items-center gap-1.5 flex-wrap justify-end">
+            <LanguageTogglePill />
             <InstallAppButton variant="header" />
             <button
+              type="button"
               onClick={openMessages}
-              className="relative px-2.5 py-1.5 rounded-lg hover:bg-slate-100 text-slate-600 text-sm"
-              title="Notifications"
+              aria-label={t.notifications}
+              className="relative min-h-[36px] min-w-[36px] px-2.5 py-1.5 rounded-lg border border-[#D5C6AB] bg-[#FFFDF8] hover:bg-[#F3DFB8] text-[#2B2118] flex items-center justify-center transition"
+              title={t.notifications}
             >
-              🔔
+              <Bell className="w-4 h-4" />
               {unreadCount > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 w-4 h-4 bg-red-500 text-white text-[10px] rounded-full flex items-center justify-center">
+                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 bg-[#B33A2B] text-[#FAF5EA] font-mono-type text-[10px] font-bold rounded-full flex items-center justify-center">
                   {unreadCount}
                 </span>
               )}
             </button>
             {user?.isAdmin && (
               <button
+                type="button"
                 onClick={() => router.push("/admin")}
-                className="px-2.5 py-1.5 rounded-lg hover:bg-slate-100 text-slate-600 text-sm"
+                className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-[#D5C6AB] bg-[#FFFDF8] hover:bg-[#F3DFB8] text-[#2B2118] text-xs font-medium transition"
               >
-                Settings
+                {t.settings}
               </button>
             )}
             <button
+              type="button"
               onClick={handleLogout}
-              className="px-2.5 py-1.5 rounded-lg hover:bg-slate-100 text-slate-600 text-sm"
+              className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-[#D5C6AB] bg-[#FFFDF8] hover:bg-[#FBEAE6] hover:text-[#9A2A1D] text-[#5E4B3B] text-xs font-medium transition"
             >
-              Logout
+              {t.logout}
             </button>
           </div>
         </div>
       </header>
 
-      <main className="max-w-4xl mx-auto px-4 py-5 space-y-5">
-        {/* Phone Top-Bar Push Notification Manager */}
+      <main className="max-w-4xl mx-auto px-3 sm:px-4 pt-4 space-y-4">
+        {/* Push Notification Manager */}
         <NotificationManager userId={user?.userId} onRefresh={load} />
 
-        {/* Admin View Switcher (ONLY visible to Admin; regular users NEVER see group tab) */}
-        {user?.isAdmin && adminOverview && (
-          <div className="bg-white p-1.5 rounded-xl border border-slate-200 shadow-sm grid grid-cols-2 gap-1.5">
+        {/* Transient API / Network Error Banner */}
+        {(actionError || loadError) && (
+          <div
+            role="alert"
+            className="bg-[#FBEAE6] border border-[#E7B9B0] text-[#9A2A1D] rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm"
+          >
+            <span>{actionError || loadError}</span>
             <button
               type="button"
-              onClick={() => setActiveTab("personal")}
-              className={`flex items-center justify-center gap-2 py-2 rounded-lg text-sm font-semibold transition ${
-                activeTab === "personal"
-                  ? "bg-indigo-600 text-white shadow-sm"
-                  : "text-slate-600 hover:bg-slate-50"
-              }`}
+              onClick={() => {
+                setActionError("");
+                load();
+              }}
+              className="px-3 py-1.5 rounded-lg bg-[#FFFDF8] border border-[#E7B9B0] font-semibold text-xs hover:bg-[#FBEAE6]"
             >
-              <UserIcon className="w-4 h-4" />
-              <span>My Personal Hisab</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab("admin")}
-              className={`flex items-center justify-center gap-2 py-2 rounded-lg text-sm font-semibold transition ${
-                activeTab === "admin"
-                  ? "bg-indigo-600 text-white shadow-sm"
-                  : "text-slate-600 hover:bg-slate-50"
-              }`}
-            >
-              <ShieldCheck className="w-4 h-4" />
-              <span>All Group (Admin)</span>
+              {t.retryBtn}
             </button>
           </div>
         )}
 
-        {/* Action Buttons (Available to ALL users so everyone can add expenses they paid for) */}
-        <div className="flex flex-wrap items-center justify-end gap-2.5">
-          <button
-            onClick={() => openMarkPaid()}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-medium shadow-sm text-sm transition"
-          >
-            <IndianRupee className="w-4 h-4" />
-            <span>Record Payment</span>
-          </button>
-          <button
-            onClick={openAddExpense}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-medium shadow-sm text-sm transition"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Add Expense</span>
-          </button>
+        {/* Admin Mode Switcher (Admin only) */}
+        {user?.isAdmin && adminOverview && (
+          <div className="bg-[#FAF5EA] p-1 rounded-xl border border-[#C7B38E] shadow-sm grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => setActiveView("personal")}
+              className={`min-h-[40px] flex items-center justify-center gap-2 py-2 rounded-lg text-xs sm:text-sm font-semibold transition ${
+                activeView === "personal"
+                  ? "bg-[#1F4E5F] text-[#FAF5EA] shadow-sm"
+                  : "text-[#5E4B3B] hover:bg-[#F3EAD8]"
+              }`}
+            >
+              <UserIcon className="w-4 h-4" />
+              <span>{t.personalView}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView("admin")}
+              className={`min-h-[40px] flex items-center justify-center gap-2 py-2 rounded-lg text-xs sm:text-sm font-semibold transition ${
+                activeView === "admin"
+                  ? "bg-[#1F4E5F] text-[#FAF5EA] shadow-sm"
+                  : "text-[#5E4B3B] hover:bg-[#F3EAD8]"
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span>{t.adminView}</span>
+            </button>
+          </div>
+        )}
+
+        {/* Primary & Secondary Action Bar */}
+        <div className="flex items-center justify-between gap-2.5 flex-wrap">
+          <div className="hidden sm:flex items-center gap-2 text-xs font-mono-type text-[#5E4B3B]">
+            <span>{t.appTagline}</span>
+          </div>
+          <div className="flex items-center gap-2.5 ml-auto w-full sm:w-auto justify-end">
+            <button
+              type="button"
+              onClick={() => openMarkPaid()}
+              className="flex-1 sm:flex-none min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl border-2 border-[#246142] bg-[#FAF5EA] hover:bg-[#E6F2EA] text-[#1F5436] font-semibold text-sm transition shadow-sm"
+            >
+              <IndianRupee className="w-4 h-4" />
+              <span>{t.recordPayment}</span>
+            </button>
+            <button
+              type="button"
+              onClick={openAddExpense}
+              className="flex-1 sm:flex-none min-h-[44px] inline-flex items-center justify-center gap-1.5 px-5 py-2 rounded-xl bg-[#1F4E5F] hover:bg-[#163B48] text-[#FAF5EA] font-semibold text-sm transition shadow-sm"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{t.addExpense}</span>
+            </button>
+          </div>
         </div>
 
-        {/* ===================== PERSONAL VIEW (DEFAULT & ONLY VIEW FOR USERS) ===================== */}
-        {activeTab === "personal" && (
-          <>
-            {/* Personal Summary Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-              <div className="bg-white rounded-xl border border-red-100 p-4 shadow-sm">
-                <div className="text-slate-500 text-xs font-medium uppercase tracking-wide mb-1">
-                  You Need to Pay
-                </div>
-                <div className="text-2xl font-bold text-red-600">
-                  ₹{myLedger.summary.totalToPay.toLocaleString("en-IN")}
-                </div>
-                <div className="text-xs text-slate-400 mt-1">
-                  {myLedger.toPay.length === 0
-                    ? "Nothing pending"
-                    : `To ${myLedger.toPay.length} ${myLedger.toPay.length === 1 ? "person" : "people"}`}
-                </div>
-              </div>
-
-              <div className="bg-white rounded-xl border border-emerald-100 p-4 shadow-sm">
-                <div className="text-slate-500 text-xs font-medium uppercase tracking-wide mb-1">
-                  You Will Receive
-                </div>
-                <div className="text-2xl font-bold text-emerald-600">
-                  ₹{myLedger.summary.totalToReceive.toLocaleString("en-IN")}
-                </div>
-                <div className="text-xs text-slate-400 mt-1">
-                  {myLedger.toReceive.length === 0
-                    ? "Nothing pending"
-                    : `From ${myLedger.toReceive.length} ${
-                        myLedger.toReceive.length === 1 ? "person" : "people"
-                      }`}
-                </div>
-              </div>
-
-              <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-                <div className="text-slate-500 text-xs font-medium uppercase tracking-wide mb-1">
-                  Your Net Status
-                </div>
-                <div
-                  className={`text-2xl font-bold ${
-                    myLedger.summary.net > 0.5
-                      ? "text-emerald-600"
-                      : myLedger.summary.net < -0.5
-                      ? "text-red-600"
-                      : "text-emerald-600"
-                  }`}
-                >
-                  {Math.abs(myLedger.summary.net) <= 0.5
-                    ? "All Settled ✓"
-                    : `₹${Math.abs(myLedger.summary.net).toLocaleString("en-IN")} ${
-                        myLedger.summary.net > 0 ? "receive" : "pay"
-                      }`}
-                </div>
-                <div className="text-xs text-slate-400 mt-1">
-                  Your paid ₹{myLedger.summary.myPaid} · Your share ₹{myLedger.summary.myShare}
-                </div>
-              </div>
+        {/* ===================== PERSONAL MANILA FOLDER LEDGER ===================== */}
+        {activeView === "personal" && (
+          <div className="pt-1">
+            {/* Layered Physical Manila Folder Tabs */}
+            <div
+              role="tablist"
+              aria-label="Ledger sections"
+              className="grid grid-cols-3 gap-1 sm:gap-2 px-1 sm:px-2 items-end"
+            >
+              {folderTabs.map((tab, idx) => {
+                const isActive = folderTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    id={`tab-${tab.id}`}
+                    aria-selected={isActive}
+                    aria-controls={`panel-${tab.id}`}
+                    tabIndex={isActive ? 0 : -1}
+                    onClick={() => setFolderTab(tab.id)}
+                    onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                    className={`manila-tab min-h-[46px] px-1.5 sm:px-4 py-2.5 border border-b-0 flex items-center justify-center gap-1 sm:gap-2 text-xs sm:text-sm font-semibold ${
+                      isActive
+                        ? `${tab.activeClass} -mb-[1px] z-20 shadow-[0_-2px_6px_rgba(43,33,24,0.06)]`
+                        : `${tab.inactiveClass} translate-y-[2px] z-10 opacity-90`
+                    }`}
+                  >
+                    <span className="shrink-0">{tab.icon}</span>
+                    <span className="truncate">{tab.label}</span>
+                    {tab.badgeCount !== undefined && tab.badgeCount > 0 && (
+                      <span
+                        className={`font-mono-type text-[10px] font-bold px-1.5 py-0.5 rounded-full leading-none ${
+                          tab.badgeAmber
+                            ? "bg-[#9A5B00] text-[#FAF5EA]"
+                            : "bg-[#2B2118]/10 text-[#2B2118]"
+                        }`}
+                      >
+                        {tab.badgeCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
 
-            {/* 1. YOU NEED TO PAY (WITH EXACT +/- CALCULATION & REASON) */}
-            <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-              <div className="px-4 py-3 border-b border-red-100 bg-red-50/70 flex items-center gap-2 font-semibold text-red-800">
-                <ArrowUpRight className="w-4 h-4" />
-                <span>You Need to Pay ({myLedger.toPay.length})</span>
-              </div>
+            {/* Active Folder Folio Body */}
+            <div
+              role="tabpanel"
+              id={`panel-${folderTab}`}
+              aria-labelledby={`tab-${folderTab}`}
+              className="relative z-10 rounded-b-2xl rounded-tr-2xl border border-[#C7B38E] ledger-paper shadow-[0_10px_28px_rgba(43,33,24,0.1)] overflow-hidden"
+            >
+              {/* Colored top folder lip matching the active Manila tab */}
+              <div
+                className={`h-2.5 border-b border-[#C7B38E]/70 ${activeTabStripBg[folderTab]}`}
+              />
 
-              {myLedger.toPay.length === 0 ? (
-                <div className="p-6 text-center text-emerald-600 text-sm font-medium">
-                  ✓ You don&apos;t need to pay anyone right now.
-                </div>
-              ) : (
-                <div className="divide-y divide-slate-100">
-                  {myLedger.toPay.map((item) => (
-                    <div key={item.otherUserId} className="p-4 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div>
-                          <div className="text-xs text-slate-500">Pay to</div>
-                          <div className="text-base font-bold text-slate-800">{item.otherUserName}</div>
+              <div className="p-4 sm:p-6 space-y-5">
+                {/* ---------------- TAB 1: OVERVIEW ---------------- */}
+                {folderTab === "overview" && (
+                  <>
+                    {/* Personal 3-Card Summary Folio */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                      <div className="relative rounded-xl border border-[#E7B9B0] bg-[#FBEAE6]/75 p-4 shadow-sm">
+                        <div className="font-mono-type text-[11px] font-bold uppercase tracking-wider text-[#7D2419]">
+                          {t.youNeedToPay}
                         </div>
-                        <div className="flex items-center gap-3 ml-auto">
-                          <div className="text-xl font-bold text-red-600">
-                            ₹{item.amount.toLocaleString("en-IN")}
-                          </div>
-                          <button
-                            onClick={() => openMarkPaid(user?.userId, item.otherUserId, item.amount)}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Mark Paid</span>
-                          </button>
+                        <div className="font-mono-type text-2xl font-bold text-[#9A2A1D] mt-1">
+                          ₹{formatINR(myLedger.summary.totalToPay)}
                         </div>
-                      </div>
-
-                      {/* Exact Reason & +/- Breakdown */}
-                      <div className="bg-slate-50 rounded-xl p-3 border border-slate-100 space-y-1.5">
-                        <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1">
-                          For what (+/- Hisab)
-                        </div>
-                        {item.breakdown.map((b, idx) => (
-                          <div
-                            key={`${b.id}-${idx}`}
-                            className="flex items-start justify-between gap-2 text-xs py-1 border-b last:border-b-0 border-slate-200/60"
-                          >
-                            <div>
-                              <span className="font-medium text-slate-800">{b.description}</span>
-                              <span className="text-slate-400"> · {formatDateSafe(b.date)}</span>
-                              {b.type === "expense" && b.participantCount && (
-                                <div className="text-[11px] text-slate-500">
-                                  Total ₹{b.totalAmount} ÷ {b.participantCount} people (Paid by {b.paidByName})
-                                </div>
-                              )}
-                            </div>
-                            <div
-                              className={`font-semibold whitespace-nowrap ${
-                                b.direction === "you_owe_them" || b.direction === "they_paid_you"
-                                  ? "text-red-600"
-                                  : "text-emerald-600"
-                              }`}
-                            >
-                              {b.direction === "you_owe_them" && `+₹${b.shareAmount} (your share)`}
-                              {b.direction === "they_owe_you" && `−₹${b.shareAmount} (adjusted)`}
-                              {b.direction === "you_paid_them" && `−₹${b.shareAmount} (paid)`}
-                              {b.direction === "they_paid_you" && `+₹${b.shareAmount} (received)`}
-                            </div>
-                          </div>
-                        ))}
-                        <div className="mt-2 pt-2 border-t border-slate-200 flex items-center gap-1.5 text-xs font-semibold text-red-700">
-                          <Calculator className="w-3.5 h-3.5 shrink-0" />
-                          <span>{item.formulaText}</span>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-
-            {/* 2. YOU WILL RECEIVE (WITH EXACT +/- CALCULATION & REASON) */}
-            <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-              <div className="px-4 py-3 border-b border-emerald-100 bg-emerald-50/70 flex items-center gap-2 font-semibold text-emerald-800">
-                <ArrowDownLeft className="w-4 h-4" />
-                <span>You Will Receive ({myLedger.toReceive.length})</span>
-              </div>
-
-              {myLedger.toReceive.length === 0 ? (
-                <div className="p-6 text-center text-slate-400 text-sm">
-                  No pending amount to receive from anyone.
-                </div>
-              ) : (
-                <div className="divide-y divide-slate-100">
-                  {myLedger.toReceive.map((item) => (
-                    <div key={item.otherUserId} className="p-4 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div>
-                          <div className="text-xs text-slate-500">Receive from</div>
-                          <div className="text-base font-bold text-slate-800">{item.otherUserName}</div>
-                        </div>
-                        <div className="flex items-center gap-3 ml-auto">
-                          <div className="text-xl font-bold text-emerald-600">
-                            +₹{item.amount.toLocaleString("en-IN")}
-                          </div>
-                          <button
-                            onClick={() => openMarkPaid(item.otherUserId, user?.userId, item.amount)}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-semibold transition"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Mark Received</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Exact Reason & +/- Breakdown */}
-                      <div className="bg-slate-50 rounded-xl p-3 border border-slate-100 space-y-1.5">
-                        <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1">
-                          For what (+/- Hisab)
-                        </div>
-                        {item.breakdown.map((b, idx) => (
-                          <div
-                            key={`${b.id}-${idx}`}
-                            className="flex items-start justify-between gap-2 text-xs py-1 border-b last:border-b-0 border-slate-200/60"
-                          >
-                            <div>
-                              <span className="font-medium text-slate-800">{b.description}</span>
-                              <span className="text-slate-400"> · {formatDateSafe(b.date)}</span>
-                              {b.type === "expense" && b.participantCount && (
-                                <div className="text-[11px] text-slate-500">
-                                  Total ₹{b.totalAmount} ÷ {b.participantCount} people (Paid by {b.paidByName})
-                                </div>
-                              )}
-                            </div>
-                            <div
-                              className={`font-semibold whitespace-nowrap ${
-                                b.direction === "they_owe_you" || b.direction === "you_paid_them"
-                                  ? "text-emerald-600"
-                                  : "text-red-600"
-                              }`}
-                            >
-                              {b.direction === "they_owe_you" && `+₹${b.shareAmount} (their share)`}
-                              {b.direction === "you_owe_them" && `−₹${b.shareAmount} (adjusted)`}
-                              {b.direction === "they_paid_you" && `−₹${b.shareAmount} (received)`}
-                              {b.direction === "you_paid_them" && `+₹${b.shareAmount} (sent)`}
-                            </div>
-                          </div>
-                        ))}
-                        <div className="mt-2 pt-2 border-t border-slate-200 flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
-                          <Calculator className="w-3.5 h-3.5 shrink-0" />
-                          <span>{item.formulaText}</span>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-
-            {/* 2B. SETTLED / AUTO-ADJUSTED TO ₹0 */}
-            {myLedger.settledWith && myLedger.settledWith.length > 0 && (
-              <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-                <div className="px-4 py-3 border-b border-slate-100 bg-slate-50 font-semibold text-slate-700 text-sm">
-                  🤝 Settled to ₹0 ({myLedger.settledWith.length})
-                </div>
-                <div className="divide-y divide-slate-100">
-                  {myLedger.settledWith.map((item) => (
-                    <div key={item.otherUserId} className="px-4 py-3 flex items-center justify-between gap-2 text-xs">
-                      <div>
-                        <div className="font-semibold text-slate-800 text-sm">{item.otherUserName}</div>
-                        <div className="text-slate-500 mt-0.5">{item.formulaText}</div>
-                      </div>
-                      <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 font-semibold whitespace-nowrap">
-                        Settled ₹0 ✓
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
-
-            {/* 3. YOUR PAID / SETTLED HISTORY */}
-            <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-100 font-semibold text-slate-700 bg-slate-50">
-                ✅ Your Paid / Received History ({myLedger.payments.length})
-              </div>
-              {myLedger.payments.length === 0 ? (
-                <div className="p-5 text-center text-slate-400 text-sm">No settled payments yet.</div>
-              ) : (
-                <div className="divide-y divide-slate-100">
-                  {myLedger.payments.map((p) => {
-                    const isSender = p.fromId === user?.userId;
-                    return (
-                      <div key={p.id} className="px-4 py-3 flex items-center justify-between gap-3 text-sm">
-                        <div>
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[11px] font-semibold">
-                              {isSender ? "YOU PAID ✓" : "RECEIVED ✓"}
-                            </span>
-                            <span className="font-semibold text-slate-800">
-                              {isSender
-                                ? `Paid to ${getPlainName(p.toId)}`
-                                : `Received from ${getPlainName(p.fromId)}`}
-                            </span>
-                          </div>
-                          <div className="text-xs text-slate-500 mt-0.5">
-                            {formatDateSafe(p.date)}
-                            {p.note && <span className="text-slate-400"> · {p.note}</span>}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span className="font-bold text-emerald-600">
-                            ₹{p.amount.toLocaleString("en-IN")}
+                        <div className="text-xs text-[#5E4B3B] mt-1.5 flex items-center gap-1.5 flex-wrap">
+                          <span>
+                            {myLedger.toPay.length === 0
+                              ? t.nothingPending
+                              : t.toPeople(myLedger.toPay.length)}
                           </span>
-                          <button
-                            onClick={() =>
-                              setConfirmDelete({
-                                type: "payment",
-                                id: p.id,
-                                label: `payment of ₹${p.amount} (${getPlainName(p.fromId)} → ${getPlainName(p.toId)})`,
-                              })
-                            }
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition"
-                            title="Delete / Undo payment"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {myLedger.summary.pendingOutgoingTotal > 0 && (
+                            <StampedBadge tone="pending">
+                              {t.awaitingConfirmChip(myLedger.summary.pendingOutgoingTotal)}
+                            </StampedBadge>
+                          )}
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
 
-            {/* 4. YOUR EXPENSES ONLY */}
-            <section className="space-y-3">
-              <h2 className="font-semibold text-slate-700">
-                🧾 Your Expenses ({myLedger.expenses.length})
-              </h2>
-              {myGrouped.dates.length === 0 ? (
-                <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-slate-400 text-sm">
-                  No expenses involving you yet. Click <strong>+ Add Expense</strong> to add one.
-                </div>
-              ) : (
-                myGrouped.dates.map((d) => (
-                  <div key={d} className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-                    <div className="px-4 py-2 bg-slate-50 border-b border-slate-100 font-medium text-slate-600 text-xs">
-                      {format(new Date(d + "T12:00:00"), "EEE, d MMM yyyy")}
+                      <div className="relative rounded-xl border border-[#A8CFB5] bg-[#E6F2EA]/80 p-4 shadow-sm">
+                        <div className="font-mono-type text-[11px] font-bold uppercase tracking-wider text-[#1F5436]">
+                          {t.youWillReceive}
+                        </div>
+                        <div className="font-mono-type text-2xl font-bold text-[#1F5436] mt-1">
+                          ₹{formatINR(myLedger.summary.totalToReceive)}
+                        </div>
+                        <div className="text-xs text-[#5E4B3B] mt-1.5 flex items-center gap-1.5 flex-wrap">
+                          <span>
+                            {myLedger.toReceive.length === 0
+                              ? t.nothingPending
+                              : t.fromPeople(myLedger.toReceive.length)}
+                          </span>
+                          {myLedger.summary.pendingIncomingTotal > 0 && (
+                            <StampedBadge tone="pending">
+                              {t.awaitingConfirmChip(myLedger.summary.pendingIncomingTotal)}
+                            </StampedBadge>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="relative rounded-xl border border-[#D4BD90] bg-[#FFFDF8] p-4 shadow-sm">
+                        <div className="pointer-events-none absolute -top-2 right-4 text-[#7A6A55] opacity-75">
+                          <PaperclipAccent className="w-4 h-8" />
+                        </div>
+                        <div className="font-mono-type text-[11px] font-bold uppercase tracking-wider text-[#5E4B3B]">
+                          {t.yourNetStatus}
+                        </div>
+                        <div
+                          className={`font-mono-type text-2xl font-bold mt-1 ${
+                            myLedger.summary.net > 0.5
+                              ? "text-[#1F5436]"
+                              : myLedger.summary.net < -0.5
+                              ? "text-[#9A2A1D]"
+                              : "text-[#1F5436]"
+                          }`}
+                        >
+                          {Math.abs(myLedger.summary.net) <= 0.5
+                            ? t.allSettledStamp
+                            : `₹${formatINR(Math.abs(myLedger.summary.net))} ${
+                                myLedger.summary.net > 0 ? t.receiveLabel : t.payLabel
+                              }`}
+                        </div>
+                        <div className="text-xs font-mono-type text-[#5E4B3B] mt-1.5">
+                          {t.yourPaidStat} ₹{formatINR(myLedger.summary.myPaid)} · {t.yourShareStat} ₹
+                          {formatINR(myLedger.summary.myShare)}
+                        </div>
+                      </div>
                     </div>
-                    <div className="divide-y divide-slate-100">
-                      {myGrouped.map[d].map((e) => {
-                        const iPaid = e.paidById === user?.userId;
-                        const iParticipated = user ? e.participantIds.includes(user.userId) : false;
-                        const share = e.participantIds.length ? e.amount / e.participantIds.length : 0;
-                        const canModify = Boolean(user?.isAdmin || iPaid);
-                        return (
-                          <div key={e.id} className="px-4 py-3 flex items-start justify-between gap-3">
-                            <div className="min-w-0 flex-1">
-                              <div className="font-medium text-slate-800">{e.description}</div>
-                              <div className="text-xs text-slate-500 mt-0.5">
-                                {iPaid ? (
-                                  <span className="text-emerald-700 font-medium">You paid ₹{e.amount}</span>
-                                ) : (
-                                  <span>
-                                    Paid by <strong className="text-indigo-600">{getPlainName(e.paidById)}</strong> (₹
-                                    {e.amount})
-                                  </span>
-                                )}
-                                {" · "}
-                                {iParticipated ? (
-                                  <span>
-                                    Your share: <strong>₹{share.toFixed(2)}</strong> ({e.participantIds.length} people:{" "}
-                                    {e.participantIds.map(getPlainName).join(", ")})
-                                  </span>
-                                ) : (
-                                  <span>Paid for {e.participantIds.map(getPlainName).join(", ")}</span>
-                                )}
-                              </div>
+
+                    {/* TWO-SIDED VERIFICATION BANNER (WHEN SOMEONE MARKED PAID TO YOU) */}
+                    {myLedger.pendingToConfirm.length > 0 && (
+                      <section
+                        aria-label={t.verifyBannerTitle}
+                        className="rounded-2xl border-2 border-[#D99B26] bg-[#FEF3C7] p-4 shadow-sm space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-2 flex-wrap">
+                          <div className="flex items-start gap-2.5">
+                            <Clock className="w-5 h-5 text-[#9A5B00] shrink-0 mt-0.5" />
+                            <div>
+                              <h2 className="font-serif-editorial font-bold text-base text-[#5E3A00]">
+                                {t.verifyBannerTitle} ({myLedger.pendingToConfirm.length})
+                              </h2>
+                              <p className="text-xs text-[#854D0E]">{t.verifyBannerSub}</p>
                             </div>
-                            <div className="flex items-center gap-1 shrink-0">
-                              <div className="font-bold text-slate-800 whitespace-nowrap mr-1 text-sm">
-                                ₹{e.amount.toLocaleString("en-IN")}
-                              </div>
-                              {canModify && (
-                                <>
+                          </div>
+                          <StampedBadge tone="pending">{t.waitingBadge}</StampedBadge>
+                        </div>
+
+                        <div className="space-y-2.5">
+                          {myLedger.pendingToConfirm.map((p) => {
+                            const isBusy = busyPaymentId === p.id;
+                            return (
+                              <div
+                                key={p.id}
+                                className="rounded-xl border border-[#D99B26]/70 bg-[#FFFDF8] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                              >
+                                <div>
+                                  <div className="font-semibold text-sm text-[#2B2118]">
+                                    {t.markedPaidMessage(getPlainName(p.fromId), p.amount)}
+                                  </div>
+                                  <div className="text-xs font-mono-type text-[#5E4B3B] mt-0.5">
+                                    {formatDateSafe(p.date)}
+                                    {p.note ? ` · ${p.note}` : ""}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
                                   <button
-                                    onClick={() => openEditExpense(e)}
-                                    className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition"
-                                    title="Edit expense"
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleVerifyPayment(p.id, "confirm")}
+                                    className="min-h-[40px] flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#246142] hover:bg-[#1B4B33] text-[#FAF5EA] text-xs font-semibold transition disabled:opacity-60"
                                   >
-                                    <Pencil className="w-4 h-4" />
+                                    <CheckCircle2 className="w-4 h-4" />
+                                    <span>{isBusy ? t.confirmingBtn : t.confirmReceivedBtn}</span>
                                   </button>
                                   <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleVerifyPayment(p.id, "reject")}
+                                    className="min-h-[40px] inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl border border-[#E7B9B0] bg-[#FBEAE6] hover:bg-[#F7D7D0] text-[#9A2A1D] text-xs font-semibold transition disabled:opacity-60"
+                                  >
+                                    <XCircle className="w-4 h-4" />
+                                    <span>{t.notReceivedBtn}</span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    )}
+
+                    {/* 1. YOU NEED TO PAY */}
+                    <section className="ledger-card rounded-2xl overflow-hidden">
+                      <div className="px-4 py-3 border-b border-[#E7B9B0] bg-[#FBEAE6] flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 font-serif-editorial font-bold text-[#7D2419]">
+                          <ArrowUpRight className="w-4 h-4" />
+                          <span>
+                            {t.youNeedToPay} ({myLedger.toPay.length})
+                          </span>
+                        </div>
+                      </div>
+
+                      {myLedger.toPay.length === 0 ? (
+                        <div className="p-6 text-center text-[#1F5436] text-sm font-medium bg-[#FFFDF8]">
+                          {t.noOneToPay}
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-[#E4D8C1]">
+                          {myLedger.toPay.map((item) => {
+                            const hasPendingOut = item.pendingOutgoingAmount > 0;
+                            const remainingUnclaimed = Math.max(
+                              0,
+                              Math.round((item.amount - item.pendingOutgoingAmount) * 100) / 100
+                            );
+                            const outgoingPendingList = item.pendingPayments.filter(
+                              (p) => p.fromId === user?.userId
+                            );
+                            const myRejectedList = item.rejectedPayments.filter(
+                              (p) => p.fromId === user?.userId
+                            );
+
+                            return (
+                              <div
+                                key={item.otherUserId}
+                                className={`p-4 transition ${
+                                  hasPendingOut
+                                    ? "bg-[#FEF3C7]/45 border-l-4 border-l-[#D99B26]"
+                                    : "bg-[#FFFDF8]"
+                                }`}
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-3">
+                                  <div>
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-xs text-[#5E4B3B]">{t.payToLabel}</span>
+                                      {hasPendingOut ? (
+                                        <StampedBadge tone="pending" icon={<Clock className="w-3 h-3" />}>
+                                          {t.waitingBadge}
+                                        </StampedBadge>
+                                      ) : (
+                                        <StampedBadge tone="due">{t.unpaidBadge}</StampedBadge>
+                                      )}
+                                    </div>
+                                    <div className="font-serif-editorial text-lg font-bold text-[#2B2118] mt-0.5">
+                                      {item.otherUserName}
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center gap-2.5 ml-auto">
+                                    <div
+                                      className={`font-mono-type text-xl font-bold ${
+                                        hasPendingOut ? "text-[#854D0E]" : "text-[#9A2A1D]"
+                                      }`}
+                                    >
+                                      ₹{formatINR(item.amount)}
+                                    </div>
+                                    {remainingUnclaimed > 0.5 && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          openMarkPaid(
+                                            user?.userId,
+                                            item.otherUserId,
+                                            remainingUnclaimed
+                                          )
+                                        }
+                                        className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#246142] hover:bg-[#1B4B33] text-[#FAF5EA] text-xs font-semibold transition shadow-sm"
+                                      >
+                                        <CheckCircle2 className="w-4 h-4" />
+                                        <span>
+                                          {hasPendingOut
+                                            ? t.payRemainingBtn(remainingUnclaimed)
+                                            : t.markPaidBtn}
+                                        </span>
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {/* Pending Outgoing Status Box (distinct amber color until other person verifies) */}
+                                {outgoingPendingList.length > 0 && (
+                                  <div className="mt-3 space-y-2">
+                                    {outgoingPendingList.map((p) => (
+                                      <div
+                                        key={p.id}
+                                        className="rounded-xl border border-[#D99B26] bg-[#FEF3C7] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#5E3A00]"
+                                      >
+                                        <div className="flex items-center gap-2">
+                                          <Clock className="w-4 h-4 text-[#9A5B00] shrink-0" />
+                                          <span className="font-medium">
+                                            {t.waitingForOtherBanner(item.otherUserName, p.amount)}
+                                          </span>
+                                        </div>
+                                        <button
+                                          type="button"
+                                          disabled={busyPaymentId === p.id}
+                                          onClick={() => handleCancelOrDismissPayment(p.id)}
+                                          className="px-2.5 py-1 rounded-lg border border-[#D99B26] bg-[#FFFDF8] hover:bg-[#FBEAE6] hover:text-[#9A2A1D] text-[#5E3A00] font-semibold text-[11px]"
+                                        >
+                                          {busyPaymentId === p.id
+                                            ? t.cancellingBtn
+                                            : t.cancelClaimBtn}
+                                        </button>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {/* Rejected Claim Warning Box */}
+                                {myRejectedList.length > 0 && (
+                                  <div className="mt-3 space-y-2">
+                                    {myRejectedList.map((p) => (
+                                      <div
+                                        key={p.id}
+                                        className="rounded-xl border border-[#E4A8B4] bg-[#FCE8EC] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#7D1E31]"
+                                      >
+                                        <span>
+                                          {t.rejectedAlertNote(item.otherUserName, p.amount)}
+                                        </span>
+                                        <div className="flex items-center gap-2">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              openMarkPaid(user?.userId, item.otherUserId, p.amount)
+                                            }
+                                            className="px-2.5 py-1 rounded-lg bg-[#9A2A1D] text-white font-semibold text-[11px]"
+                                          >
+                                            {t.retryMarkPaidBtn}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={busyPaymentId === p.id}
+                                            onClick={() => handleCancelOrDismissPayment(p.id)}
+                                            className="px-2.5 py-1 rounded-lg border border-[#E4A8B4] bg-[#FFFDF8] font-semibold text-[11px]"
+                                          >
+                                            {t.dismissBtn}
+                                          </button>
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {renderPairwiseBreakdown(item, "toPay")}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+
+                    {/* 2. YOU WILL RECEIVE */}
+                    <section className="ledger-card rounded-2xl overflow-hidden">
+                      <div className="px-4 py-3 border-b border-[#A8CFB5] bg-[#E6F2EA] flex items-center gap-2 font-serif-editorial font-bold text-[#1F5436]">
+                        <ArrowDownLeft className="w-4 h-4" />
+                        <span>
+                          {t.youWillReceive} ({myLedger.toReceive.length})
+                        </span>
+                      </div>
+
+                      {myLedger.toReceive.length === 0 ? (
+                        <div className="p-6 text-center text-[#5E4B3B] text-sm bg-[#FFFDF8]">
+                          {t.noOneToReceive}
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-[#E4D8C1]">
+                          {myLedger.toReceive.map((item) => {
+                            const incomingPending = item.pendingPayments.filter(
+                              (p) => p.toId === user?.userId
+                            );
+                            const hasPendingIn = incomingPending.length > 0;
+
+                            return (
+                              <div
+                                key={item.otherUserId}
+                                className={`p-4 transition ${
+                                  hasPendingIn
+                                    ? "bg-[#FEF3C7]/45 border-l-4 border-l-[#D99B26]"
+                                    : "bg-[#FFFDF8]"
+                                }`}
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-3">
+                                  <div>
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-xs text-[#5E4B3B]">
+                                        {t.receiveFromLabel}
+                                      </span>
+                                      {hasPendingIn && (
+                                        <StampedBadge tone="pending" icon={<Clock className="w-3 h-3" />}>
+                                          {t.waitingBadge}
+                                        </StampedBadge>
+                                      )}
+                                    </div>
+                                    <div className="font-serif-editorial text-lg font-bold text-[#2B2118] mt-0.5">
+                                      {item.otherUserName}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-2.5 ml-auto">
+                                    <div className="font-mono-type text-xl font-bold text-[#1F5436]">
+                                      +₹{formatINR(item.amount)}
+                                    </div>
+                                    {!hasPendingIn && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          openMarkPaid(item.otherUserId, user?.userId, item.amount)
+                                        }
+                                        className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#A8CFB5] bg-[#E6F2EA] hover:bg-[#D7E3D2] text-[#1F5436] text-xs font-semibold transition"
+                                      >
+                                        <CheckCircle2 className="w-4 h-4" />
+                                        <span>{t.markReceivedBtn}</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {/* Inline Verify buttons when debtor clicked Mark Paid */}
+                                {hasPendingIn && (
+                                  <div className="mt-3 space-y-2">
+                                    {incomingPending.map((p) => {
+                                      const isBusy = busyPaymentId === p.id;
+                                      return (
+                                        <div
+                                          key={p.id}
+                                          className="rounded-xl border border-[#D99B26] bg-[#FEF3C7] p-3 flex flex-wrap items-center justify-between gap-2.5"
+                                        >
+                                          <div className="text-xs text-[#5E3A00]">
+                                            <div className="font-semibold">
+                                              {t.markedPaidMessage(item.otherUserName, p.amount)}
+                                            </div>
+                                            <div className="font-mono-type text-[11px] text-[#854D0E] mt-0.5">
+                                              {formatDateSafe(p.date)}
+                                              {p.note ? ` · ${p.note}` : ""}
+                                            </div>
+                                          </div>
+                                          <div className="flex items-center gap-2">
+                                            <button
+                                              type="button"
+                                              disabled={isBusy}
+                                              onClick={() => handleVerifyPayment(p.id, "confirm")}
+                                              className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#246142] hover:bg-[#1B4B33] text-[#FAF5EA] text-xs font-semibold"
+                                            >
+                                              <CheckCircle2 className="w-3.5 h-3.5" />
+                                              <span>
+                                                {isBusy ? t.confirmingBtn : t.confirmReceivedBtn}
+                                              </span>
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={isBusy}
+                                              onClick={() => handleVerifyPayment(p.id, "reject")}
+                                              className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E7B9B0] bg-[#FFFDF8] text-[#9A2A1D] text-xs font-semibold"
+                                            >
+                                              <span>{t.notReceivedBtn}</span>
+                                            </button>
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+
+                                {renderPairwiseBreakdown(item, "toReceive")}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+                  </>
+                )}
+
+                {/* ---------------- TAB 2: EXPENSES ---------------- */}
+                {folderTab === "expenses" && (
+                  <div className="space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <h2 className="font-serif-editorial font-bold text-lg text-[#2B2118]">
+                        {t.yourExpensesTitle} ({myLedger.expenses.length})
+                      </h2>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {(["all", "paid", "shared"] as const).map((f) => (
+                          <button
+                            key={f}
+                            type="button"
+                            onClick={() => setExpenseFilter(f)}
+                            className={`min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-semibold transition ${
+                              expenseFilter === f
+                                ? "border-[#1F4E5F] bg-[#1F4E5F] text-[#FAF5EA]"
+                                : "border-[#C7B38E] bg-[#FFFDF8] text-[#5E4B3B] hover:bg-[#F3DFB8]"
+                            }`}
+                          >
+                            {f === "all"
+                              ? t.filterAll
+                              : f === "paid"
+                              ? t.filterIPaid
+                              : t.filterShared}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {myLedger.expenses.length > 0 && (
+                      <div className="relative">
+                        <Search className="w-4 h-4 text-[#7A6A55] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="search"
+                          value={expenseSearch}
+                          onChange={(e) => setExpenseSearch(e.target.value)}
+                          placeholder={t.searchExpensesPlaceholder}
+                          aria-label={t.searchExpensesPlaceholder}
+                          className="w-full min-h-[42px] pl-10 pr-4 py-2 rounded-xl border border-[#C7B38E] bg-[#FFFDF8] text-sm text-[#2B2118] placeholder:text-[#8E7A5F] outline-none focus:border-[#1F4E5F]"
+                        />
+                      </div>
+                    )}
+
+                    {myLedger.expenses.length === 0 ? (
+                      <div className="ledger-card rounded-2xl p-8 text-center space-y-3">
+                        <VintageReceiptSVG className="w-14 h-14 text-[#8E734A] mx-auto" />
+                        <div className="font-serif-editorial font-bold text-base text-[#2B2118]">
+                          {t.noExpensesTitle}
+                        </div>
+                        <p className="text-xs sm:text-sm text-[#5E4B3B] max-w-sm mx-auto">
+                          {t.noExpensesDesc}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={openAddExpense}
+                          className="min-h-[44px] inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#1F4E5F] text-[#FAF5EA] text-sm font-semibold"
+                        >
+                          <Plus className="w-4 h-4" />
+                          <span>{t.addFirstExpense}</span>
+                        </button>
+                      </div>
+                    ) : myGrouped.dates.length === 0 ? (
+                      <div className="ledger-card rounded-2xl p-6 text-center text-sm text-[#5E4B3B]">
+                        {t.noMatchingExpenses}
+                      </div>
+                    ) : (
+                      myGrouped.dates.map((d) => (
+                        <div
+                          key={d}
+                          className="ledger-card rounded-2xl overflow-hidden"
+                        >
+                          <div className="px-4 py-2.5 bg-[#F4D5C6]/65 border-b border-[#D5C6AB] font-mono-type font-semibold text-[#5E4B3B] text-xs">
+                            {format(new Date(d + "T12:00:00"), "EEE, d MMM yyyy")}
+                          </div>
+                          <div className="divide-y divide-[#E4D8C1]">
+                            {myGrouped.map[d].map((e) => {
+                              const iPaid = e.paidById === user?.userId;
+                              const iParticipated = user
+                                ? e.participantIds.includes(user.userId)
+                                : false;
+                              const share = e.participantIds.length
+                                ? e.amount / e.participantIds.length
+                                : 0;
+                              const canModify = Boolean(user?.isAdmin || iPaid);
+                              return (
+                                <div
+                                  key={e.id}
+                                  className="px-4 py-3.5 flex items-start justify-between gap-3 bg-[#FFFDF8]"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <div className="font-semibold text-[#2B2118] text-sm sm:text-base">
+                                      {e.description}
+                                    </div>
+                                    <div className="text-xs text-[#5E4B3B] mt-1 leading-relaxed">
+                                      {iPaid ? (
+                                        <span className="text-[#1F5436] font-semibold">
+                                          {t.youPaidText(e.amount)}
+                                        </span>
+                                      ) : (
+                                        <span>{t.paidByText(getPlainName(e.paidById), e.amount)}</span>
+                                      )}
+                                      {" · "}
+                                      {iParticipated ? (
+                                        <span>
+                                          {t.yourShareText(
+                                            share,
+                                            e.participantIds.length,
+                                            e.participantIds.map(getPlainName).join(", ")
+                                          )}
+                                        </span>
+                                      ) : (
+                                        <span>
+                                          {t.paidForText(e.participantIds.map(getPlainName).join(", "))}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <div className="font-mono-type font-bold text-[#2B2118] whitespace-nowrap mr-1 text-sm sm:text-base">
+                                      ₹{formatINR(e.amount)}
+                                    </div>
+                                    {canModify && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() => openEditExpense(e)}
+                                          aria-label={`${t.editTitle}: ${e.description}`}
+                                          className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[#5E4B3B] hover:text-[#1F4E5F] hover:bg-[#E7F0F2] transition"
+                                          title={t.editTitle}
+                                        >
+                                          <Pencil className="w-4 h-4" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setConfirmDelete({
+                                              type: "expense",
+                                              id: e.id,
+                                              label: `"${e.description}" (₹${formatINR(e.amount)})`,
+                                            })
+                                          }
+                                          aria-label={`${t.deleteTitle}: ${e.description}`}
+                                          className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[#5E4B3B] hover:text-[#9A2A1D] hover:bg-[#FBEAE6] transition"
+                                          title={t.deleteTitle}
+                                        >
+                                          <Trash2 className="w-4 h-4" />
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                {/* ---------------- TAB 3: BILLS & VERIFICATION RECEIPTS ---------------- */}
+                {folderTab === "bills" && (
+                  <div className="space-y-4">
+                    {/* Pending Verification Receipts (Amber/Marigold Color) */}
+                    {pendingBills.length > 0 && (
+                      <section className="rounded-2xl border-2 border-[#D99B26] bg-[#FEF3C7]/70 overflow-hidden shadow-sm">
+                        <div className="px-4 py-3 border-b border-[#D99B26]/50 bg-[#FDE6B8] flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 font-serif-editorial font-bold text-[#5E3A00]">
+                            <Clock className="w-4 h-4" />
+                            <span>
+                              {t.pendingBillsTitle} ({pendingBills.length})
+                            </span>
+                          </div>
+                          <StampedBadge tone="pending">{t.pendingStamp}</StampedBadge>
+                        </div>
+                        <div className="divide-y divide-[#D99B26]/30">
+                          {pendingBills.map((p) => {
+                            const isSender = p.fromId === user?.userId;
+                            const isReceiver = p.toId === user?.userId;
+                            const isBusy = busyPaymentId === p.id;
+                            return (
+                              <div
+                                key={p.id}
+                                className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#FFFDF8]/90"
+                              >
+                                <div>
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <StampedBadge tone="pending">{t.pendingStamp}</StampedBadge>
+                                    <span className="font-semibold text-sm text-[#2B2118]">
+                                      {isSender
+                                        ? t.paidToText(getPlainName(p.toId))
+                                        : t.receivedFromText(getPlainName(p.fromId))}
+                                    </span>
+                                  </div>
+                                  <div className="text-xs font-mono-type text-[#5E4B3B] mt-1">
+                                    {formatDateSafe(p.date)}
+                                    {p.note ? ` · ${p.note}` : ""}
+                                  </div>
+                                  {isSender && (
+                                    <div className="text-xs text-[#854D0E] mt-1 font-medium">
+                                      {t.waitingForOtherBanner(getPlainName(p.toId), p.amount)}
+                                    </div>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-2 flex-wrap justify-end shrink-0">
+                                  <span className="font-mono-type font-bold text-base text-[#854D0E] mr-1">
+                                    ₹{formatINR(p.amount)}
+                                  </span>
+                                  {isReceiver && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() => handleVerifyPayment(p.id, "confirm")}
+                                        className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#246142] hover:bg-[#1B4B33] text-[#FAF5EA] text-xs font-semibold"
+                                      >
+                                        <CheckCircle2 className="w-3.5 h-3.5" />
+                                        <span>
+                                          {isBusy ? t.confirmingBtn : t.confirmReceivedBtn}
+                                        </span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() => handleVerifyPayment(p.id, "reject")}
+                                        className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E7B9B0] bg-[#FBEAE6] text-[#9A2A1D] text-xs font-semibold"
+                                      >
+                                        {t.notReceivedBtn}
+                                      </button>
+                                    </>
+                                  )}
+                                  {isSender && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleCancelOrDismissPayment(p.id)}
+                                      className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-[#D5C6AB] bg-[#FAF5EA] text-[#5E4B3B] hover:text-[#9A2A1D] text-xs font-semibold"
+                                    >
+                                      {isBusy ? t.cancellingBtn : t.cancelClaimBtn}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    )}
+
+                    {/* Rejected / Not Received Claims */}
+                    {rejectedBills.length > 0 && (
+                      <section className="rounded-2xl border border-[#E4A8B4] bg-[#FCE8EC]/70 overflow-hidden">
+                        <div className="px-4 py-3 border-b border-[#E4A8B4] font-serif-editorial font-bold text-[#7D1E31] text-sm">
+                          {t.rejectedBillsTitle} ({rejectedBills.length})
+                        </div>
+                        <div className="divide-y divide-[#E4A8B4]/50">
+                          {rejectedBills.map((p) => {
+                            const isSender = p.fromId === user?.userId;
+                            return (
+                              <div
+                                key={p.id}
+                                className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 bg-[#FFFDF8]"
+                              >
+                                <div>
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <StampedBadge tone="rejected">{t.rejectedStamp}</StampedBadge>
+                                    <span className="font-semibold text-sm text-[#2B2118]">
+                                      {isSender
+                                        ? t.paidToText(getPlainName(p.toId))
+                                        : t.receivedFromText(getPlainName(p.fromId))}
+                                    </span>
+                                  </div>
+                                  <div className="text-xs font-mono-type text-[#5E4B3B] mt-1">
+                                    {formatDateSafe(p.date)}
+                                    {p.note ? ` · ${p.note}` : ""}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono-type font-bold text-[#7D1E31]">
+                                    ₹{formatINR(p.amount)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={busyPaymentId === p.id}
+                                    onClick={() => handleCancelOrDismissPayment(p.id)}
+                                    className="px-2.5 py-1.5 rounded-lg border border-[#E4A8B4] text-xs font-semibold text-[#7D1E31] hover:bg-[#FCE8EC]"
+                                  >
+                                    {t.dismissBtn}
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    )}
+
+                    {/* Confirmed & Verified Receipts */}
+                    <section className="ledger-card rounded-2xl overflow-hidden">
+                      <div className="px-4 py-3 border-b border-[#A8CFB5] bg-[#E6F2EA] flex items-center justify-between gap-2">
+                        <div className="font-serif-editorial font-bold text-[#1F5436]">
+                          {t.confirmedBillsTitle} ({confirmedBills.length})
+                        </div>
+                        <StampedBadge tone="settled">{t.verifiedBadge}</StampedBadge>
+                      </div>
+
+                      {confirmedBills.length === 0 ? (
+                        <div className="p-8 text-center space-y-2 bg-[#FFFDF8]">
+                          <VintageReceiptSVG className="w-12 h-12 text-[#8E734A] mx-auto" />
+                          <div className="font-serif-editorial font-bold text-base text-[#2B2118]">
+                            {t.noBillsTitle}
+                          </div>
+                          <p className="text-xs text-[#5E4B3B] max-w-sm mx-auto">{t.noBillsDesc}</p>
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-[#E4D8C1]">
+                          {confirmedBills.map((p) => {
+                            const isSender = p.fromId === user?.userId;
+                            return (
+                              <div
+                                key={p.id}
+                                className="px-4 py-3.5 flex items-center justify-between gap-3 bg-[#FFFDF8]"
+                              >
+                                <div>
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <StampedBadge tone="settled">
+                                      {isSender ? t.youPaidStamp : t.receivedStamp}
+                                    </StampedBadge>
+                                    <span className="font-semibold text-sm text-[#2B2118]">
+                                      {isSender
+                                        ? t.paidToText(getPlainName(p.toId))
+                                        : t.receivedFromText(getPlainName(p.fromId))}
+                                    </span>
+                                  </div>
+                                  <div className="text-xs font-mono-type text-[#5E4B3B] mt-1">
+                                    {formatDateSafe(p.date)}
+                                    {p.note ? ` · ${p.note}` : ""}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span className="font-mono-type font-bold text-[#1F5436]">
+                                    ₹{formatINR(p.amount)}
+                                  </span>
+                                  <button
+                                    type="button"
                                     onClick={() =>
                                       setConfirmDelete({
-                                        type: "expense",
-                                        id: e.id,
-                                        label: `"${e.description}" (₹${e.amount})`,
+                                        type: "payment",
+                                        id: p.id,
+                                        label: `₹${formatINR(p.amount)} (${getPlainName(
+                                          p.fromId
+                                        )} → ${getPlainName(p.toId)})`,
                                       })
                                     }
-                                    className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition"
-                                    title="Delete expense"
+                                    aria-label={t.deletePaymentHeading}
+                                    className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#7A6A55] hover:text-[#9A2A1D] hover:bg-[#FBEAE6] transition"
                                   >
                                     <Trash2 className="w-4 h-4" />
                                   </button>
-                                </>
-                              )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+
+                    {/* Settled Friends (₹0) */}
+                    {myLedger.settledWith && myLedger.settledWith.length > 0 && (
+                      <section className="ledger-card rounded-2xl overflow-hidden">
+                        <div className="px-4 py-3 border-b border-[#D5C6AB] bg-[#F3EAD8] font-serif-editorial font-bold text-[#2B2118] text-sm">
+                          {t.settledPairsTitle} ({myLedger.settledWith.length})
+                        </div>
+                        <div className="divide-y divide-[#E4D8C1]">
+                          {myLedger.settledWith.map((item) => (
+                            <div
+                              key={item.otherUserId}
+                              className="px-4 py-3 flex items-center justify-between gap-2 text-xs bg-[#FFFDF8]"
+                            >
+                              <div>
+                                <div className="font-semibold text-[#2B2118] text-sm">
+                                  {item.otherUserName}
+                                </div>
+                                <div className="text-[#5E4B3B] font-mono-type mt-0.5">
+                                  {formatFormulaText(
+                                    lang,
+                                    item.otherUserName,
+                                    item.theyOweTotal,
+                                    item.youOweTotal,
+                                    item.youPaidTotal,
+                                    item.theyPaidTotal,
+                                    0,
+                                    "settled"
+                                  )}
+                                </div>
+                              </div>
+                              <StampedBadge tone="settled">{t.settledZeroText}</StampedBadge>
                             </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+                          ))}
+                        </div>
+                      </section>
+                    )}
                   </div>
-                ))
-              )}
-            </section>
-          </>
+                )}
+              </div>
+            </div>
+          </div>
         )}
 
         {/* ===================== ADMIN ALL-GROUP VIEW (ONLY FOR ADMIN) ===================== */}
-        {activeTab === "admin" && user?.isAdmin && adminOverview && adminGrouped && (
-          <>
+        {activeView === "admin" && user?.isAdmin && adminOverview && adminGrouped && (
+          <div className="space-y-5">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-              <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-                <div className="text-slate-500 text-xs font-medium uppercase">Total Group Spent</div>
-                <div className="text-2xl font-bold text-slate-800 mt-1">
-                  ₹{adminTotalSpent.toLocaleString("en-IN")}
+              <div className="ledger-card rounded-2xl p-4">
+                <div className="font-mono-type text-[11px] font-bold uppercase text-[#5E4B3B]">
+                  {t.adminTotalSpent}
+                </div>
+                <div className="font-mono-type text-2xl font-bold text-[#2B2118] mt-1">
+                  ₹{formatINR(adminTotalSpent)}
                 </div>
               </div>
-              <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-                <div className="text-slate-500 text-xs font-medium uppercase">Total Expenses</div>
-                <div className="text-2xl font-bold text-slate-800 mt-1">{adminOverview.expenses.length}</div>
+              <div className="ledger-card rounded-2xl p-4">
+                <div className="font-mono-type text-[11px] font-bold uppercase text-[#5E4B3B]">
+                  {t.adminTotalExpenses}
+                </div>
+                <div className="font-mono-type text-2xl font-bold text-[#2B2118] mt-1">
+                  {adminOverview.expenses.length}
+                </div>
               </div>
-              <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-                <div className="text-slate-500 text-xs font-medium uppercase">Pending Settlements</div>
-                <div className="text-2xl font-bold text-indigo-600 mt-1">{adminOverview.settlements.length}</div>
+              <div className="ledger-card rounded-2xl p-4">
+                <div className="font-mono-type text-[11px] font-bold uppercase text-[#5E4B3B]">
+                  {t.adminPendingPairs}
+                </div>
+                <div className="font-mono-type text-2xl font-bold text-[#1F4E5F] mt-1">
+                  {adminOverview.settlements.length}
+                </div>
               </div>
             </div>
 
-            {/* All Pending Pairwise Settlements */}
-            <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-100 font-semibold text-slate-700 bg-indigo-50">
-                💸 All Pending Settlements (Person-to-Person)
+            <section className="ledger-card rounded-2xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-[#D5C6AB] bg-[#F3DFB8] font-serif-editorial font-bold text-[#2B2118]">
+                {t.adminPendingSettlements}
               </div>
               {adminOverview.settlements.length === 0 ? (
-                <div className="p-6 text-center text-emerald-600 font-medium text-sm">
-                  ✓ Everyone is settled!
+                <div className="p-6 text-center text-[#1F5436] font-medium text-sm bg-[#FFFDF8]">
+                  {t.adminEveryoneSettled}
                 </div>
               ) : (
-                <div className="divide-y divide-slate-100">
+                <div className="divide-y divide-[#E4D8C1]">
                   {adminOverview.settlements.map((s, idx) => (
-                    <div key={idx} className="p-4 space-y-2.5">
+                    <div key={idx} className="p-4 space-y-2.5 bg-[#FFFDF8]">
                       <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex items-center gap-2 font-semibold text-slate-800">
+                        <div className="flex items-center gap-2 font-serif-editorial font-bold text-[#2B2118]">
                           <span>{s.fromName}</span>
-                          <ArrowRight className="w-4 h-4 text-slate-400" />
+                          <ArrowRight className="w-4 h-4 text-[#7A6A55]" />
                           <span>{s.toName}</span>
                         </div>
                         <div className="flex items-center gap-3 ml-auto">
-                          <div className="font-bold text-indigo-600 text-lg">
-                            ₹{s.amount.toLocaleString("en-IN")}
+                          <div className="font-mono-type font-bold text-[#1F4E5F] text-lg">
+                            ₹{formatINR(s.amount)}
                           </div>
                           <button
+                            type="button"
                             onClick={() => openMarkPaid(s.fromId, s.toId, s.amount)}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-semibold"
+                            className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#E6F2EA] hover:bg-[#D7E3D2] text-[#1F5436] border border-[#A8CFB5] text-xs font-semibold"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Mark Paid</span>
+                            <span>{t.markPaidBtn}</span>
                           </button>
                         </div>
                       </div>
-                      <div className="bg-slate-50 rounded-lg p-2.5 text-xs space-y-1">
+                      <div className="bg-[#FAF5EA] rounded-xl p-2.5 border border-[#E4D8C1] text-xs space-y-1">
                         {s.breakdown.map((b, i) => (
-                          <div key={`${b.id}-${i}`} className="flex justify-between gap-2 text-slate-600">
+                          <div key={`${b.id}-${i}`} className="flex justify-between gap-2 text-[#5E4B3B]">
                             <span>
                               {formatDateSafe(b.date)} · {b.description}
                             </span>
                             <span
-                              className={`font-medium whitespace-nowrap ${
-                                b.effect === "increases_debt" ? "text-red-600" : "text-emerald-600"
+                              className={`font-mono-type font-semibold whitespace-nowrap ${
+                                b.effect === "increases_debt" ? "text-[#9A2A1D]" : "text-[#1F5436]"
                               }`}
                             >
-                              {b.effect === "increases_debt" ? `+₹${b.amount}` : `−₹${b.amount}`}
+                              {b.effect === "increases_debt"
+                                ? `+₹${formatINR(b.amount)}`
+                                : `−₹${formatINR(b.amount)}`}
                             </span>
                           </div>
                         ))}
@@ -900,71 +1730,104 @@ export default function DashboardPage() {
               )}
             </section>
 
-            {/* All Members Summary */}
-            <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-100 font-semibold text-slate-700">
-                👥 All Members Summary (Admin Only)
+            <section className="ledger-card rounded-2xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-[#D5C6AB] bg-[#D7E3D2] font-serif-editorial font-bold text-[#2B2118]">
+                {t.adminMembersSummary}
               </div>
-              <div className="divide-y divide-slate-100">
+              <div className="divide-y divide-[#E4D8C1]">
                 {Object.entries(adminOverview.totals)
                   .sort((a, b) => b[1].net - a[1].net)
-                  .map(([id, t]) => (
-                    <div key={id} className="px-4 py-3 flex items-center justify-between gap-2 text-sm">
+                  .map(([id, mem]) => (
+                    <div
+                      key={id}
+                      className="px-4 py-3 flex items-center justify-between gap-2 text-sm bg-[#FFFDF8]"
+                    >
                       <div>
-                        <div className="font-medium text-slate-800">{t.name}</div>
-                        <div className="text-xs text-slate-400">
-                          paid ₹{t.paid} · share ₹{t.share}
-                          {t.sent > 0 && ` · settled paid ₹${t.sent}`}
-                          {t.received > 0 && ` · received ₹${t.received}`}
+                        <div className="font-semibold text-[#2B2118]">{mem.name}</div>
+                        <div className="text-xs font-mono-type text-[#5E4B3B]">
+                          paid ₹{formatINR(mem.paid)} · share ₹{formatINR(mem.share)}
+                          {mem.sent > 0 && ` · sent ₹${formatINR(mem.sent)}`}
+                          {mem.received > 0 && ` · received ₹${formatINR(mem.received)}`}
                         </div>
                       </div>
                       <div
-                        className={`font-semibold whitespace-nowrap ${
-                          t.net > 0.5 ? "text-emerald-600" : t.net < -0.5 ? "text-red-600" : "text-slate-400"
+                        className={`font-mono-type font-bold whitespace-nowrap ${
+                          mem.net > 0.5
+                            ? "text-[#1F5436]"
+                            : mem.net < -0.5
+                            ? "text-[#9A2A1D]"
+                            : "text-[#5E4B3B]"
                         }`}
                       >
-                        {t.net > 0.5
-                          ? `+₹${t.net} (receive)`
-                          : t.net < -0.5
-                          ? `−₹${Math.abs(t.net)} (pay)`
-                          : "Settled ✓"}
+                        {mem.net > 0.5
+                          ? `+₹${formatINR(mem.net)}`
+                          : mem.net < -0.5
+                          ? `−₹${formatINR(Math.abs(mem.net))}`
+                          : t.settledZeroText}
                       </div>
                     </div>
                   ))}
               </div>
             </section>
 
-            {/* All Group Payments */}
-            <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-100 font-semibold text-slate-700 bg-emerald-50">
-                ✅ All Group Payments ({adminOverview.payments.length})
+            <section className="ledger-card rounded-2xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-[#D5C6AB] bg-[#D4E1E8] font-serif-editorial font-bold text-[#2B2118]">
+                {t.adminAllPayments} ({adminOverview.payments.length})
               </div>
               {adminOverview.payments.length === 0 ? (
-                <div className="p-5 text-center text-slate-400 text-sm">No payments recorded yet.</div>
+                <div className="p-5 text-center text-[#5E4B3B] text-sm bg-[#FFFDF8]">
+                  {t.noBillsTitle}
+                </div>
               ) : (
-                <div className="divide-y divide-slate-100">
+                <div className="divide-y divide-[#E4D8C1]">
                   {adminOverview.payments.map((p) => (
-                    <div key={p.id} className="px-4 py-3 flex items-center justify-between gap-3 text-sm">
+                    <div
+                      key={p.id}
+                      className="px-4 py-3 flex items-center justify-between gap-3 text-sm bg-[#FFFDF8]"
+                    >
                       <div>
-                        <div className="font-medium text-slate-800">
-                          {getPlainName(p.fromId)} → {getPlainName(p.toId)}
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <StampedBadge
+                            tone={
+                              p.status === "confirmed"
+                                ? "settled"
+                                : p.status === "pending"
+                                ? "pending"
+                                : "rejected"
+                            }
+                          >
+                            {p.status === "confirmed"
+                              ? t.verifiedBadge
+                              : p.status === "pending"
+                              ? t.pendingStamp
+                              : t.rejectedStamp}
+                          </StampedBadge>
+                          <span className="font-semibold text-[#2B2118]">
+                            {getPlainName(p.fromId)} → {getPlainName(p.toId)}
+                          </span>
                         </div>
-                        <div className="text-xs text-slate-400">
+                        <div className="text-xs font-mono-type text-[#5E4B3B] mt-0.5">
                           {formatDateSafe(p.date)}
                           {p.note ? ` · ${p.note}` : ""}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-emerald-600">₹{p.amount.toLocaleString("en-IN")}</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-mono-type font-bold text-[#1F5436]">
+                          ₹{formatINR(p.amount)}
+                        </span>
                         <button
+                          type="button"
                           onClick={() =>
                             setConfirmDelete({
                               type: "payment",
                               id: p.id,
-                              label: `payment ₹${p.amount} (${getPlainName(p.fromId)} → ${getPlainName(p.toId)})`,
+                              label: `₹${formatINR(p.amount)} (${getPlainName(p.fromId)} → ${getPlainName(
+                                p.toId
+                              )})`,
                             })
                           }
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
+                          aria-label={t.deletePaymentHeading}
+                          className="p-1.5 rounded-lg text-[#7A6A55] hover:text-[#9A2A1D] hover:bg-[#FBEAE6]"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -975,56 +1838,57 @@ export default function DashboardPage() {
               )}
             </section>
 
-            {/* All Group Expenses */}
             <section className="space-y-3">
-              <h2 className="font-semibold text-slate-700">
-                All Group Expenses ({adminOverview.expenses.length})
+              <h2 className="font-serif-editorial font-bold text-[#2B2118]">
+                {t.adminAllExpenses} ({adminOverview.expenses.length})
               </h2>
               {adminGrouped.dates.length === 0 ? (
-                <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-slate-400 text-sm">
-                  No expenses entered yet. Click <strong>+ Add Expense</strong> to start entering new data.
+                <div className="ledger-card rounded-2xl p-8 text-center text-[#5E4B3B] text-sm">
+                  {t.noExpensesTitle}
                 </div>
               ) : (
                 adminGrouped.dates.map((d) => (
-                  <div key={d} className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-                    <div className="px-4 py-2 bg-slate-50 border-b border-slate-100 font-medium text-slate-600 text-xs">
+                  <div key={d} className="ledger-card rounded-2xl overflow-hidden">
+                    <div className="px-4 py-2 bg-[#F4D5C6]/65 border-b border-[#D5C6AB] font-mono-type font-semibold text-[#5E4B3B] text-xs">
                       {format(new Date(d + "T12:00:00"), "EEE, d MMM yyyy")}
                     </div>
-                    <div className="divide-y divide-slate-100">
+                    <div className="divide-y divide-[#E4D8C1]">
                       {adminGrouped.map[d].map((e) => (
-                        <div key={e.id} className="px-4 py-3 flex items-start justify-between gap-3">
+                        <div
+                          key={e.id}
+                          className="px-4 py-3 flex items-start justify-between gap-3 bg-[#FFFDF8]"
+                        >
                           <div className="min-w-0 flex-1">
-                            <div className="font-medium text-slate-800">{e.description}</div>
-                            <div className="text-xs text-slate-500 mt-0.5">
-                              Paid by <strong className="text-indigo-600">{getPlainName(e.paidById)}</strong>
-                              {" · "}Shared by: {e.participantIds.map(getPlainName).join(", ")}
-                              <span className="text-slate-400">
-                                {" "}
-                                (₹{(e.amount / e.participantIds.length).toFixed(2)} each)
-                              </span>
+                            <div className="font-semibold text-[#2B2118]">{e.description}</div>
+                            <div className="text-xs text-[#5E4B3B] mt-0.5">
+                              {t.paidByText(getPlainName(e.paidById), e.amount)} ·{" "}
+                              {e.participantIds.map(getPlainName).join(", ")} (₹
+                              {formatINR(e.amount / Math.max(1, e.participantIds.length))})
                             </div>
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
-                            <div className="font-bold text-slate-800 mr-1 text-sm">
-                              ₹{e.amount.toLocaleString("en-IN")}
+                            <div className="font-mono-type font-bold text-[#2B2118] mr-1 text-sm">
+                              ₹{formatINR(e.amount)}
                             </div>
                             <button
+                              type="button"
                               onClick={() => openEditExpense(e)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50"
-                              title="Edit"
+                              aria-label={t.editTitle}
+                              className="p-1.5 rounded-lg text-[#5E4B3B] hover:text-[#1F4E5F] hover:bg-[#E7F0F2]"
                             >
                               <Pencil className="w-4 h-4" />
                             </button>
                             <button
+                              type="button"
                               onClick={() =>
                                 setConfirmDelete({
                                   type: "expense",
                                   id: e.id,
-                                  label: `"${e.description}" (₹${e.amount})`,
+                                  label: `"${e.description}" (₹${formatINR(e.amount)})`,
                                 })
                               }
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
-                              title="Delete"
+                              aria-label={t.deleteTitle}
+                              className="p-1.5 rounded-lg text-[#5E4B3B] hover:text-[#9A2A1D] hover:bg-[#FBEAE6]"
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
@@ -1036,294 +1900,63 @@ export default function DashboardPage() {
                 ))
               )}
             </section>
-          </>
+          </div>
         )}
       </main>
 
-      {/* Add / Edit Expense Modal (with Live Split Preview) */}
-      {showExpenseModal && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 p-4">
-          <div className="bg-white rounded-2xl w-full max-w-lg shadow-2xl max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
-              <h3 className="font-semibold text-lg">{editingExpenseId ? "Edit Expense" : "Add Expense"}</h3>
-              <button
-                onClick={() => setShowExpenseModal(false)}
-                className="text-slate-400 hover:text-slate-600 p-1"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <form onSubmit={handleSaveExpense} className="p-5 space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Date</label>
-                <input
-                  type="date"
-                  value={date}
-                  onChange={(e) => setDate(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 outline-none focus:border-indigo-500"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">
-                  Description (Sanu / For what?)
-                </label>
-                <input
-                  type="text"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="e.g. Train BRC → GDA / Riksha / Tea / Lunch"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 outline-none focus:border-indigo-500"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Amount (₹)</label>
-                <input
-                  type="number"
-                  min="1"
-                  step="any"
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  placeholder="e.g. 130"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 outline-none focus:border-indigo-500"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Who paid?</label>
-                <select
-                  value={paidById}
-                  onChange={(e) => setPaidById(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 outline-none focus:border-indigo-500"
-                  required
-                >
-                  {users.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {getName(u.id)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <label className="text-sm font-medium text-slate-700">Who was with you / shared this?</label>
-                  <div className="flex gap-2 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setParticipantIds(users.map((u) => u.id))}
-                      className="text-indigo-600 hover:underline"
-                    >
-                      Select all
-                    </button>
-                    <span className="text-slate-300">|</span>
-                    <button
-                      type="button"
-                      onClick={() => setParticipantIds([])}
-                      className="text-slate-500 hover:underline"
-                    >
-                      Clear
-                    </button>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  {users.map((u) => (
-                    <label
-                      key={u.id}
-                      className={`flex items-center gap-2 px-3 py-2 rounded-lg border cursor-pointer ${
-                        participantIds.includes(u.id) ? "border-indigo-500 bg-indigo-50" : "border-slate-200"
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={participantIds.includes(u.id)}
-                        onChange={() => toggleParticipant(u.id)}
-                      />
-                      <span className="text-sm">{u.name}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
+      <ExpenseModal
+        open={showExpenseModal}
+        editingExpenseId={editingExpenseId}
+        date={date}
+        setDate={setDate}
+        description={description}
+        setDescription={setDescription}
+        amount={amount}
+        setAmount={setAmount}
+        paidById={paidById}
+        setPaidById={setPaidById}
+        participantIds={participantIds}
+        setParticipantIds={setParticipantIds}
+        users={users}
+        currentUserId={user?.userId}
+        saving={savingExpense}
+        errorMsg={expenseModalError}
+        onClose={() => setShowExpenseModal(false)}
+        onSubmit={handleSaveExpense}
+      />
 
-              {/* Live Split Calculation Preview */}
-              {perHeadPreview > 0 && (
-                <div className="bg-indigo-50 border border-indigo-100 rounded-xl p-3 text-xs text-indigo-900 space-y-1">
-                  <div className="font-semibold">
-                    Live Split: ₹{numericAmount} ÷ {participantIds.length}{" "}
-                    {participantIds.length === 1 ? "person" : "people"} = ₹{perHeadPreview} each
-                  </div>
-                  <div className="text-indigo-700">
-                    {participantIds.filter((id) => id !== paidById).length > 0 ? (
-                      <>
-                        {participantIds
-                          .filter((id) => id !== paidById)
-                          .map((id) => getPlainName(id))
-                          .join(", ")}{" "}
-                        will owe ₹{perHeadPreview} each to <strong>{getPlainName(paidById)}</strong> (auto +/- with
-                        previous hisab).
-                      </>
-                    ) : (
-                      <>Self expense (no one else owes anything).</>
-                    )}
-                  </div>
-                </div>
-              )}
+      <PaymentModal
+        open={showPayModal}
+        payDate={payDate}
+        setPayDate={setPayDate}
+        payFromId={payFromId}
+        setPayFromId={setPayFromId}
+        payToId={payToId}
+        setPayToId={setPayToId}
+        payAmount={payAmount}
+        setPayAmount={setPayAmount}
+        payNote={payNote}
+        setPayNote={setPayNote}
+        users={users}
+        currentUserId={user?.userId}
+        saving={savingPayment}
+        errorMsg={payModalError}
+        onClose={() => setShowPayModal(false)}
+        onSubmit={handleSavePayment}
+      />
 
-              <button
-                type="submit"
-                disabled={savingExpense}
-                className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold disabled:opacity-60"
-              >
-                {savingExpense ? "Saving..." : editingExpenseId ? "Update Expense" : "Save Expense & Notify"}
-              </button>
-            </form>
-          </div>
-        </div>
-      )}
+      <DeleteConfirmModal
+        confirmDelete={confirmDelete}
+        deleting={deleting}
+        onCancel={() => setConfirmDelete(null)}
+        onConfirm={executeDelete}
+      />
 
-      {/* Record Payment Modal */}
-      {showPayModal && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 p-4">
-          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
-              <h3 className="font-semibold text-lg text-slate-800">Record Payment</h3>
-              <button onClick={() => setShowPayModal(false)} className="text-slate-400 hover:text-slate-600 p-1">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <form onSubmit={handleSavePayment} className="p-5 space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Who paid? (Sender)</label>
-                <select
-                  value={payFromId}
-                  onChange={(e) => setPayFromId(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 outline-none focus:border-emerald-500"
-                  required
-                >
-                  {users.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {getName(u.id)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Paid to whom? (Receiver)</label>
-                <select
-                  value={payToId}
-                  onChange={(e) => setPayToId(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 outline-none focus:border-emerald-500"
-                  required
-                >
-                  {users.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {getName(u.id)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1">Amount (₹)</label>
-                  <input
-                    type="number"
-                    min="1"
-                    step="any"
-                    value={payAmount}
-                    onChange={(e) => setPayAmount(e.target.value)}
-                    placeholder="e.g. 200"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 outline-none focus:border-emerald-500"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1">Date</label>
-                  <input
-                    type="date"
-                    value={payDate}
-                    onChange={(e) => setPayDate(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 outline-none focus:border-emerald-500"
-                    required
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Note (optional)</label>
-                <input
-                  type="text"
-                  value={payNote}
-                  onChange={(e) => setPayNote(e.target.value)}
-                  placeholder="e.g. GPay / Cash / PhonePe"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 outline-none focus:border-emerald-500"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={savingPayment}
-                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold disabled:opacity-60"
-              >
-                {savingPayment ? "Recording..." : "✓ Confirm Payment & Notify"}
-              </button>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Delete Confirmation Modal */}
-      {confirmDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-2xl w-full max-w-sm shadow-2xl p-6 space-y-4">
-            <h3 className="font-semibold text-lg text-slate-800">
-              Delete {confirmDelete.type === "expense" ? "Expense" : "Payment"}?
-            </h3>
-            <p className="text-sm text-slate-600">
-              Are you sure you want to delete <strong>{confirmDelete.label}</strong>? Balances will recalculate
-              immediately.
-            </p>
-            <div className="flex gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(null)}
-                className="flex-1 py-2 rounded-xl border border-slate-200 text-slate-700 font-medium hover:bg-slate-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={executeDelete}
-                disabled={deleting}
-                className="flex-1 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-semibold disabled:opacity-60"
-              >
-                {deleting ? "Deleting..." : "Delete"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Notifications Modal */}
-      {showMessages && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 p-4">
-          <div className="bg-white rounded-2xl w-full max-w-lg shadow-2xl max-h-[80vh] overflow-hidden flex flex-col">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
-              <h3 className="font-semibold text-lg">Notifications</h3>
-              <button onClick={() => setShowMessages(false)} className="text-slate-400 hover:text-slate-600 p-1">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="overflow-y-auto flex-1 p-4 space-y-3">
-              {messages.length === 0 && <div className="text-center text-slate-400 py-8">No messages yet</div>}
-              {messages.map((m) => (
-                <div key={m.id} className="bg-slate-50 rounded-xl p-3 border border-slate-100">
-                  <div className="font-medium text-slate-800 text-sm">{m.title}</div>
-                  <div className="text-sm text-slate-600 mt-1">{m.body}</div>
-                  <div className="text-xs text-slate-400 mt-2">{format(new Date(m.createdAt), "d MMM, h:mm a")}</div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
+      <MessagesModal
+        open={showMessages}
+        messages={messages}
+        onClose={() => setShowMessages(false)}
+      />
     </div>
   );
 }
