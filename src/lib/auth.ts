@@ -1,5 +1,6 @@
 import { SignJWT, jwtVerify } from "jose";
 import { cookies } from "next/headers";
+import bcrypt from "bcryptjs";
 import { getUserByUsername, startSession, endSession } from "./db";
 
 const SECRET = new TextEncoder().encode(
@@ -13,6 +14,17 @@ export type SessionPayload = {
   isAdmin: boolean;
   sessionId: string;
 };
+
+export async function hashPassword(plain: string): Promise<string> {
+  return bcrypt.hash(plain, 8);
+}
+
+export async function verifyPassword(plain: string, stored: string): Promise<boolean> {
+  if (stored.startsWith("$2a$") || stored.startsWith("$2b$") || stored.startsWith("$2y$")) {
+    return bcrypt.compare(plain, stored);
+  }
+  return stored === plain;
+}
 
 export async function createToken(payload: SessionPayload) {
   return new SignJWT(payload as unknown as Record<string, unknown>)
@@ -33,7 +45,7 @@ export async function verifyToken(token: string): Promise<SessionPayload | null>
 
 export async function login(username: string, password: string, userAgent?: string) {
   const user = await getUserByUsername(username);
-  if (!user || user.password !== password) {
+  if (!user || !(await verifyPassword(password, user.password))) {
     return { ok: false as const, error: "Invalid username or password" };
   }
   const session = await startSession(user.id, user.username, user.name, userAgent);

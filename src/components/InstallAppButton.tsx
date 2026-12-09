@@ -17,7 +17,6 @@ declare global {
 export default function InstallAppButton({ variant = "card" }: { variant?: "card" | "header" }) {
   const { t, lang } = useLanguage();
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [hasApk, setHasApk] = useState(false);
   const [isIOS, setIsIOS] = useState(false);
   const [isInAppBrowser, setIsInAppBrowser] = useState(false);
   const [isStandalone, setIsStandalone] = useState(false);
@@ -45,17 +44,6 @@ export default function InstallAppButton({ variant = "card" }: { variant?: "card
     if (window.__deferredInstallPrompt) {
       promptRef.current = window.__deferredInstallPrompt;
       setDeferredPrompt(window.__deferredInstallPrompt);
-    }
-
-    if (!iosDevice) {
-      fetch("/Paybhai.apk", { method: "HEAD" })
-        .then((res) => {
-          const ct = res.headers.get("content-type") || "";
-          if (res.ok && !ct.includes("text/html")) {
-            setHasApk(true);
-          }
-        })
-        .catch(() => {});
     }
 
     const syncPrompt = () => {
@@ -119,16 +107,6 @@ export default function InstallAppButton({ variant = "card" }: { variant?: "card
       return;
     }
 
-    if (!isIOS && hasApk) {
-      const a = document.createElement("a");
-      a.href = "/Paybhai.apk";
-      a.download = "Paybhai.apk";
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      return;
-    }
-
     if (!isIOS && !isInAppBrowser) {
       setInstalling(true);
       const start = Date.now();
@@ -155,7 +133,7 @@ export default function InstallAppButton({ variant = "card" }: { variant?: "card
     ) : null;
   }
 
-  const instantReady = Boolean(deferredPrompt || (!isIOS && hasApk));
+  const instantReady = Boolean(deferredPrompt);
 
   return (
     <>

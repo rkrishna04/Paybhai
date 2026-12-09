@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { format } from "date-fns";
+import { Eye, EyeOff, KeyRound, Trash2, UserPlus, Users } from "lucide-react";
 import { LanguageTogglePill, useLanguage } from "@/components/LanguageContext";
 import { StampedBadge } from "@/components/VintageArtwork";
 
@@ -16,10 +17,13 @@ type Session = {
   userAgent?: string;
 };
 type StorageInfo = { mode: "neon" | "temporary"; label: string };
+type Member = { id: string; username: string; name: string; isAdmin: boolean };
 
 export default function AdminPage() {
   const router = useRouter();
   const { t, lang } = useLanguage();
+  const [currentUserId, setCurrentUserId] = useState<string>("");
+  const [members, setMembers] = useState<Member[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
   const [storage, setStorage] = useState<StorageInfo | null>(null);
@@ -27,9 +31,29 @@ export default function AdminPage() {
   const [saving, setSaving] = useState(false);
   const [clearing, setClearing] = useState(false);
 
+  // Add person form
+  const [newName, setNewName] = useState("");
+  const [newUsername, setNewUsername] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [addingMember, setAddingMember] = useState(false);
+
+  // Password reset & remove state
+  const [resetTargetId, setResetTargetId] = useState<string | null>(null);
+  const [resetPwd, setResetPwd] = useState("");
+  const [savingReset, setSavingReset] = useState(false);
+  const [removingId, setRemovingId] = useState<string | null>(null);
+
+  // Feedback message
+  const [memberMsg, setMemberMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+
   useEffect(() => {
     async function load() {
-      const me = await fetch("/api/auth/me").then((r) => r.json());
+      const [meRes, adminRes] = await Promise.all([
+        fetch("/api/auth/me", { cache: "no-store" }),
+        fetch("/api/admin", { cache: "no-store" }),
+      ]);
+      const me = await meRes.json().catch(() => ({}));
       if (!me.user) {
         router.replace("/login");
         return;
@@ -38,11 +62,13 @@ export default function AdminPage() {
         router.replace("/dashboard");
         return;
       }
-      const res = await fetch("/api/admin").then((r) => r.json());
+      setCurrentUserId(me.user.userId);
+      const res = await adminRes.json().catch(() => ({}));
       if (res.error) {
         router.replace("/dashboard");
         return;
       }
+      setMembers(res.users || []);
       setSessions(res.sessions || []);
       setNotificationsEnabled(res.settings?.notificationsEnabled ?? true);
       setStorage(res.storage || null);
@@ -50,6 +76,84 @@ export default function AdminPage() {
     }
     load();
   }, [router]);
+
+  async function handleAddMember(e: React.FormEvent) {
+    e.preventDefault();
+    setMemberMsg(null);
+    setAddingMember(true);
+    try {
+      const res = await fetch("/api/admin/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: newName.trim(),
+          username: newUsername.trim().toLowerCase(),
+          password: newPassword,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setMemberMsg({ type: "err", text: data.error || t.actionFailedErr });
+        return;
+      }
+      setMembers(data.users || []);
+      setMemberMsg({ type: "ok", text: t.memberAddedMsg(data.user?.name || newName.trim()) });
+      setNewName("");
+      setNewUsername("");
+      setNewPassword("");
+    } catch {
+      setMemberMsg({ type: "err", text: t.networkError });
+    } finally {
+      setAddingMember(false);
+    }
+  }
+
+  async function handleRemoveMember(m: Member) {
+    if (!confirm(t.removePersonConfirm(m.name, m.username))) return;
+    setMemberMsg(null);
+    setRemovingId(m.id);
+    try {
+      const res = await fetch(`/api/admin/users?id=${encodeURIComponent(m.id)}`, {
+        method: "DELETE",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setMemberMsg({ type: "err", text: data.error || t.actionFailedErr });
+        return;
+      }
+      setMembers(data.users || []);
+      setMemberMsg({ type: "ok", text: t.memberRemovedMsg(m.name) });
+    } catch {
+      setMemberMsg({ type: "err", text: t.networkError });
+    } finally {
+      setRemovingId(null);
+    }
+  }
+
+  async function handleSaveResetPassword(m: Member) {
+    if (resetPwd.length < 4) return;
+    setMemberMsg(null);
+    setSavingReset(true);
+    try {
+      const res = await fetch("/api/admin/users", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: m.id, password: resetPwd }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setMemberMsg({ type: "err", text: data.error || t.actionFailedErr });
+        return;
+      }
+      setResetTargetId(null);
+      setResetPwd("");
+      setMemberMsg({ type: "ok", text: t.passwordUpdatedMsg(m.name) });
+    } catch {
+      setMemberMsg({ type: "err", text: t.networkError });
+    } finally {
+      setSavingReset(false);
+    }
+  }
 
   async function toggleNotifications() {
     setSaving(true);
@@ -103,6 +207,7 @@ export default function AdminPage() {
         <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <button
+              type="button"
               onClick={() => router.push("/dashboard")}
               className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#C7B38E] bg-[#F3DFB8] hover:bg-[#EAD09F] text-[#2B2118] text-sm font-medium transition"
             >
@@ -119,7 +224,179 @@ export default function AdminPage() {
         </div>
       </header>
 
-      <main className="max-w-5xl mx-auto px-4 py-6 space-y-5">
+      <main className="max-w-5xl mx-auto px-4 py-6 space-y-6">
+        {/* MANAGE MEMBERS: ADD PERSON WITH PASSWORD / RESET PASSWORD / REMOVE */}
+        <section className="ledger-card ledger-paper rounded-2xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-[#D5C6AB] bg-[#F3DFB8] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-serif-editorial font-bold text-[#2B2118]">
+              <Users className="w-5 h-5 text-[#1F4E5F]" />
+              <span>
+                {t.manageMembersTitle} ({members.length})
+              </span>
+            </div>
+          </div>
+
+          <div className="p-5 space-y-5">
+            {memberMsg && (
+              <div
+                role="alert"
+                className={`rounded-xl border px-3.5 py-2.5 text-xs sm:text-sm font-medium ${
+                  memberMsg.type === "ok"
+                    ? "bg-[#E6F2EA] border-[#A8CFB5] text-[#1F5436]"
+                    : "bg-[#FBEAE6] border-[#E7B9B0] text-[#9A2A1D]"
+                }`}
+              >
+                {memberMsg.text}
+              </div>
+            )}
+
+            <form
+              onSubmit={handleAddMember}
+              className="rounded-xl border border-[#D5C6AB] bg-[#FFFDF8] p-4 space-y-3"
+            >
+              <div className="flex items-center gap-2 font-serif-editorial font-bold text-sm text-[#2B2118]">
+                <UserPlus className="w-4 h-4 text-[#1F4E5F]" />
+                <span>{t.addPersonTitle}</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label htmlFor="add-name" className="block text-xs font-semibold text-[#5E4B3B] mb-1">
+                    {t.personNameLabel}
+                  </label>
+                  <input
+                    id="add-name"
+                    type="text"
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder={t.personNamePlaceholder}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#C7B38E] bg-[#FAF5EA] text-sm text-[#2B2118] outline-none focus:border-[#1F4E5F]"
+                    required
+                  />
+                </div>
+                <div>
+                  <label htmlFor="add-username" className="block text-xs font-semibold text-[#5E4B3B] mb-1">
+                    {t.personUsernameLabel}
+                  </label>
+                  <input
+                    id="add-username"
+                    type="text"
+                    value={newUsername}
+                    onChange={(e) => setNewUsername(e.target.value)}
+                    placeholder={t.personUsernamePlaceholder}
+                    autoCapitalize="none"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#C7B38E] bg-[#FAF5EA] font-mono-type text-sm text-[#2B2118] outline-none focus:border-[#1F4E5F]"
+                    required
+                  />
+                </div>
+                <div>
+                  <label htmlFor="add-password" className="block text-xs font-semibold text-[#5E4B3B] mb-1">
+                    {t.personPasswordLabel}
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="add-password"
+                      type={showNewPassword ? "text" : "password"}
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder={t.personPasswordPlaceholder}
+                      minLength={4}
+                      className="w-full min-h-[42px] pl-3 pr-10 py-2 rounded-xl border border-[#C7B38E] bg-[#FAF5EA] text-sm text-[#2B2118] outline-none focus:border-[#1F4E5F]"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewPassword((v) => !v)}
+                      aria-label="Toggle password visibility"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-[#5E4B3B] hover:text-[#2B2118]"
+                    >
+                      {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={addingMember}
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-[#1F4E5F] hover:bg-[#163B48] text-[#FAF5EA] text-xs sm:text-sm font-semibold transition disabled:opacity-60"
+                >
+                  {addingMember ? t.addingPersonBtn : t.addPersonBtn}
+                </button>
+              </div>
+            </form>
+
+            <div className="divide-y divide-[#E4D8C1] rounded-xl border border-[#D5C6AB] bg-[#FFFDF8] overflow-hidden">
+              {members.map((m) => {
+                const isSelf = m.id === currentUserId;
+                const isResetting = resetTargetId === m.id;
+                return (
+                  <div key={m.id} className="px-4 py-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-sm text-[#2B2118]">{m.name}</span>
+                          <StampedBadge tone={m.isAdmin ? "settled" : "neutral"}>
+                            {m.isAdmin ? t.adminTag : "MEMBER"}
+                          </StampedBadge>
+                        </div>
+                        <div className="font-mono-type text-xs text-[#5E4B3B] mt-0.5">
+                          @{m.username}
+                        </div>
+                      </div>
+
+                      {!isSelf && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetTargetId(isResetting ? null : m.id);
+                              setResetPwd("");
+                            }}
+                            className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#C7B38E] bg-[#FAF5EA] hover:bg-[#F3DFB8] text-[#2B2118] text-xs font-semibold"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" />
+                            <span>{t.resetPasswordBtn}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={removingId === m.id}
+                            onClick={() => handleRemoveMember(m)}
+                            className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E7B9B0] bg-[#FBEAE6] hover:bg-[#F7D7D0] text-[#9A2A1D] text-xs font-semibold disabled:opacity-60"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>{removingId === m.id ? t.removingPersonBtn : t.removePersonBtn}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {isResetting && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <input
+                          type="text"
+                          value={resetPwd}
+                          onChange={(e) => setResetPwd(e.target.value)}
+                          placeholder={t.newPasswordPlaceholder}
+                          minLength={4}
+                          className="flex-1 min-w-[160px] min-h-[38px] px-3 py-1.5 rounded-lg border border-[#C7B38E] bg-[#FAF5EA] text-xs text-[#2B2118] outline-none focus:border-[#1F4E5F]"
+                        />
+                        <button
+                          type="button"
+                          disabled={savingReset || resetPwd.length < 4}
+                          onClick={() => handleSaveResetPassword(m)}
+                          className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#246142] text-[#FAF5EA] text-xs font-semibold disabled:opacity-50"
+                        >
+                          {t.savePasswordBtn}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
         {storage && (
           <section
             className={`rounded-2xl border-2 p-5 shadow-sm ${
@@ -162,6 +439,7 @@ export default function AdminPage() {
               </div>
             </div>
             <button
+              type="button"
               onClick={toggleNotifications}
               disabled={saving}
               aria-label="Toggle notifications"
@@ -195,6 +473,7 @@ export default function AdminPage() {
               </div>
             </div>
             <button
+              type="button"
               onClick={handleClearAllData}
               disabled={clearing}
               className="min-h-[44px] px-4 py-2 rounded-xl bg-[#B33A2B] hover:bg-[#942D20] text-[#FAF5EA] text-sm font-semibold transition disabled:opacity-60 whitespace-nowrap"

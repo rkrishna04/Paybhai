@@ -25,6 +25,7 @@ import {
   FileCheck2,
   RefreshCw,
   XCircle,
+  Users,
 } from "lucide-react";
 import InstallAppButton from "@/components/InstallAppButton";
 import NotificationManager from "@/components/NotificationManager";
@@ -104,6 +105,7 @@ export default function DashboardPage() {
 
   // In-flight verification / cancel action lock per payment id
   const [busyPaymentId, setBusyPaymentId] = useState<string | null>(null);
+  const [retryingRejectedId, setRetryingRejectedId] = useState<string | null>(null);
 
   // Delete confirmation modal state
   const [confirmDelete, setConfirmDelete] = useState<{
@@ -118,20 +120,41 @@ export default function DashboardPage() {
 
   const langPromptCheckedRef = useRef(false);
 
+  const applyBundle = useCallback(
+    (data: {
+      user?: { userId: string; name: string; isAdmin: boolean };
+      users?: User[];
+      myLedger?: PersonalLedger | null;
+      adminOverview?: AdminOverview | null;
+      messages?: Message[];
+    }) => {
+      if (data.user) setUser(data.user);
+      if (data.users) setUsers(data.users);
+      if (data.myLedger !== undefined) setMyLedger(data.myLedger);
+      if (data.adminOverview !== undefined) setAdminOverview(data.adminOverview);
+      if (data.messages) setMessages(data.messages);
+    },
+    []
+  );
+
   const load = useCallback(async () => {
     setLoadError("");
     try {
-      const meRes = await fetch("/api/auth/me");
-      if (meRes.status === 401) {
+      const expFetch = await fetch("/api/expenses", { cache: "no-store" });
+      if (expFetch.status === 401) {
         router.replace("/login");
         return;
       }
-      const me = await meRes.json();
-      if (!me.user) {
+      if (!expFetch.ok) {
+        throw new Error("Failed to load ledger");
+      }
+      const expRes = await expFetch.json();
+      if (!expRes.user) {
         router.replace("/login");
         return;
       }
-      setUser(me.user);
+
+      applyBundle(expRes);
 
       if (!langPromptCheckedRef.current) {
         langPromptCheckedRef.current = true;
@@ -139,31 +162,43 @@ export default function DashboardPage() {
           openPopup();
         }
       }
-
-      const [expFetch, msgFetch] = await Promise.all([
-        fetch("/api/expenses"),
-        fetch("/api/messages"),
-      ]);
-      if (!expFetch.ok) {
-        throw new Error("Failed to load ledger");
-      }
-      const expRes = await expFetch.json();
-      const msgRes = msgFetch.ok ? await msgFetch.json() : { messages: [] };
-
-      setUsers(expRes.users || []);
-      setMyLedger(expRes.myLedger || null);
-      setAdminOverview(expRes.adminOverview || null);
-      setMessages(msgRes.messages || []);
     } catch {
       setLoadError(t.networkError);
     } finally {
       setLoading(false);
     }
-  }, [router, openPopup, t.networkError]);
+  }, [router, openPopup, applyBundle, t.networkError]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  // Auto-sync when returning to the app/tab on phone, or periodically while waiting on verification
+  const hasPendingVerification = Boolean(
+    myLedger && (myLedger.pendingSent.length > 0 || myLedger.pendingToConfirm.length > 0)
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        load();
+      }
+    };
+    window.addEventListener("focus", onVisible);
+    document.addEventListener("visibilitychange", onVisible);
+
+    let timer: ReturnType<typeof setInterval> | null = null;
+    if (hasPendingVerification) {
+      timer = setInterval(() => {
+        if (document.visibilityState === "visible") load();
+      }, 15000);
+    }
+    return () => {
+      window.removeEventListener("focus", onVisible);
+      document.removeEventListener("visibilitychange", onVisible);
+      if (timer) clearInterval(timer);
+    };
+  }, [load, hasPendingVerification]);
 
   async function handleLogout() {
     await fetch("/api/auth/logout", { method: "POST" });
@@ -214,12 +249,12 @@ export default function DashboardPage() {
           participantIds,
         }),
       });
+      const d = await res.json().catch(() => ({}));
       if (res.ok) {
         setShowExpenseModal(false);
         setEditingExpenseId(null);
-        await load();
+        applyBundle(d);
       } else {
-        const d = await res.json().catch(() => ({}));
         setExpenseModalError(d.error || t.actionFailedErr);
       }
     } catch {
@@ -229,7 +264,7 @@ export default function DashboardPage() {
     }
   }
 
-  function openMarkPaid(fromId?: string, toId?: string, amt?: number) {
+  function openMarkPaid(fromId?: string, toId?: string, amt?: number, clearRejectedId?: string) {
     const defaultFrom = fromId || user?.userId || users[0]?.id || "";
     const defaultTo =
       toId || users.find((u) => u.id !== defaultFrom)?.id || users[0]?.id || "";
@@ -243,6 +278,7 @@ export default function DashboardPage() {
         ? crypto.randomUUID()
         : `pay-${Date.now()}-${Math.random().toString(36).slice(2)}`
     );
+    setRetryingRejectedId(clearRejectedId || null);
     setPayModalError("");
     setShowPayModal(true);
   }
@@ -268,11 +304,24 @@ export default function DashboardPage() {
           idempotencyKey: payIdempotencyKey,
         }),
       });
+      const d = await res.json().catch(() => ({}));
       if (res.ok) {
         setShowPayModal(false);
-        await load();
+        if (retryingRejectedId) {
+          const delRes = await fetch(`/api/payments/${retryingRejectedId}`, { method: "DELETE" }).catch(
+            () => null
+          );
+          if (delRes?.ok) {
+            const delData = await delRes.json().catch(() => null);
+            if (delData) applyBundle(delData);
+          } else {
+            applyBundle(d);
+          }
+          setRetryingRejectedId(null);
+        } else {
+          applyBundle(d);
+        }
       } else {
-        const d = await res.json().catch(() => ({}));
         setPayModalError(d.error || t.actionFailedErr);
       }
     } catch {
@@ -291,11 +340,13 @@ export default function DashboardPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action }),
       });
+      const d = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
         setActionError(d.error || t.actionFailedErr);
+        await load();
+      } else {
+        applyBundle(d);
       }
-      await load();
     } catch {
       setActionError(t.networkError);
     } finally {
@@ -308,11 +359,13 @@ export default function DashboardPage() {
     setBusyPaymentId(paymentId);
     try {
       const res = await fetch(`/api/payments/${paymentId}`, { method: "DELETE" });
+      const d = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
         setActionError(d.error || t.actionFailedErr);
+        await load();
+      } else {
+        applyBundle(d);
       }
-      await load();
     } catch {
       setActionError(t.networkError);
     } finally {
@@ -329,11 +382,11 @@ export default function DashboardPage() {
           ? `/api/expenses/${confirmDelete.id}`
           : `/api/payments/${confirmDelete.id}`;
       const res = await fetch(url, { method: "DELETE" });
+      const d = await res.json().catch(() => ({}));
       if (res.ok) {
         setConfirmDelete(null);
-        await load();
+        applyBundle(d);
       } else {
-        const d = await res.json().catch(() => ({}));
         setActionError(d.error || t.actionFailedErr);
         setConfirmDelete(null);
       }
@@ -346,20 +399,24 @@ export default function DashboardPage() {
 
   async function openMessages() {
     setShowMessages(true);
-    for (const m of messages) {
-      if (user && !m.readBy.includes(user.userId)) {
-        await fetch("/api/messages", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ messageId: m.id }),
-        });
-      }
+    if (unreadCount > 0 && user) {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.readBy.includes(user.userId) ? m : { ...m, readBy: [...m.readBy, user.userId] }
+        )
+      );
+      await fetch("/api/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ markAllRead: true }),
+      }).catch(() => {});
     }
-    await load();
   }
 
   function getPlainName(id: string) {
-    return users.find((u) => u.id === id)?.name || id;
+    const found = users.find((u) => u.id === id);
+    if (found) return found.name;
+    return lang === "gu" ? "હટાવેલ સભ્ય" : "Removed member";
   }
 
   function formatDateSafe(d: string) {
@@ -1085,7 +1142,7 @@ export default function DashboardPage() {
                                           <button
                                             type="button"
                                             onClick={() =>
-                                              openMarkPaid(user?.userId, item.otherUserId, p.amount)
+                                              openMarkPaid(user?.userId, item.otherUserId, p.amount, p.id)
                                             }
                                             className="px-2.5 py-1 rounded-lg bg-[#9A2A1D] text-white font-semibold text-[11px]"
                                           >
@@ -1231,6 +1288,45 @@ export default function DashboardPage() {
                         </div>
                       )}
                     </section>
+
+                    {/* 3. OUTGOING PENDING CLAIMS NOT ALREADY INSIDE TO-PAY CARDS */}
+                    {(() => {
+                      const shownInToPay = new Set(myLedger.toPay.map((x) => x.otherUserId));
+                      const extraPendingSent = myLedger.pendingSent.filter(
+                        (p) => !shownInToPay.has(p.toId)
+                      );
+                      if (extraPendingSent.length === 0) return null;
+                      return (
+                        <section className="rounded-2xl border-2 border-[#D99B26] bg-[#FEF3C7]/70 p-4 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 font-serif-editorial font-bold text-sm text-[#5E3A00]">
+                              <Clock className="w-4 h-4 text-[#9A5B00]" />
+                              <span>{t.pendingSentFallbackTitle}</span>
+                            </div>
+                            <StampedBadge tone="pending">{t.waitingBadge}</StampedBadge>
+                          </div>
+                          {extraPendingSent.map((p) => (
+                            <div
+                              key={p.id}
+                              className="rounded-xl border border-[#D99B26]/60 bg-[#FFFDF8] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#5E3A00]"
+                            >
+                              <span>
+                                {t.waitingForOtherBanner(getPlainName(p.toId), p.amount)} ·{" "}
+                                <span className="font-mono-type">{formatDateSafe(p.date)}</span>
+                              </span>
+                              <button
+                                type="button"
+                                disabled={busyPaymentId === p.id}
+                                onClick={() => handleCancelOrDismissPayment(p.id)}
+                                className="px-2.5 py-1 rounded-lg border border-[#D99B26] bg-[#FAF5EA] hover:bg-[#FBEAE6] hover:text-[#9A2A1D] font-semibold text-[11px]"
+                              >
+                                {busyPaymentId === p.id ? t.cancellingBtn : t.cancelClaimBtn}
+                              </button>
+                            </div>
+                          ))}
+                        </section>
+                      );
+                    })()}
                   </>
                 )}
 
@@ -1647,6 +1743,16 @@ export default function DashboardPage() {
         {/* ===================== ADMIN ALL-GROUP VIEW (ONLY FOR ADMIN) ===================== */}
         {activeView === "admin" && user?.isAdmin && adminOverview && adminGrouped && (
           <div className="space-y-5">
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => router.push("/admin")}
+                className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#C7B38E] bg-[#F3DFB8] hover:bg-[#EAD09F] text-[#2B2118] text-xs sm:text-sm font-semibold shadow-sm transition"
+              >
+                <Users className="w-4 h-4 text-[#1F4E5F]" />
+                <span>{t.manageMembersBtn}</span>
+              </button>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
               <div className="ledger-card rounded-2xl p-4">
                 <div className="font-mono-type text-[11px] font-bold uppercase text-[#5E4B3B]">
@@ -1811,10 +1917,30 @@ export default function DashboardPage() {
                           {p.note ? ` · ${p.note}` : ""}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-2 flex-wrap justify-end shrink-0">
                         <span className="font-mono-type font-bold text-[#1F5436]">
                           ₹{formatINR(p.amount)}
                         </span>
+                        {p.status === "pending" && p.fromId !== user?.userId && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busyPaymentId === p.id}
+                              onClick={() => handleVerifyPayment(p.id, "confirm")}
+                              className="min-h-[32px] px-2.5 py-1 rounded-lg bg-[#246142] text-[#FAF5EA] text-xs font-semibold"
+                            >
+                              {t.confirmReceivedBtn}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyPaymentId === p.id}
+                              onClick={() => handleVerifyPayment(p.id, "reject")}
+                              className="min-h-[32px] px-2 py-1 rounded-lg border border-[#E7B9B0] bg-[#FBEAE6] text-[#9A2A1D] text-xs font-semibold"
+                            >
+                              {t.notReceivedBtn}
+                            </button>
+                          </>
+                        )}
                         <button
                           type="button"
                           onClick={() =>

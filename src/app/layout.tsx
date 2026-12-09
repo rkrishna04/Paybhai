@@ -27,7 +27,7 @@ export const viewport: Viewport = {
   maximumScale: 5,
 };
 
-const pwaInitScript = `
+const initScript = `
 (function() {
   if (typeof window === 'undefined') return;
   window.__deferredInstallPrompt = null;
@@ -43,6 +43,10 @@ const pwaInitScript = `
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function() {});
   }
+  var fontLink = document.createElement('link');
+  fontLink.rel = 'stylesheet';
+  fontLink.href = 'https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=IBM+Plex+Mono:wght@500;600;700&family=Noto+Sans+Gujarati:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap';
+  document.head.appendChild(fontLink);
 })();
 `;
 
@@ -56,11 +60,7 @@ export default function RootLayout({
       <head>
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-        <link
-          rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=IBM+Plex+Mono:wght@400;500;600;700&family=Noto+Sans+Gujarati:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
-        />
-        <script dangerouslySetInnerHTML={{ __html: pwaInitScript }} />
+        <script dangerouslySetInnerHTML={{ __html: initScript }} />
       </head>
       <body className="min-h-screen vintage-desk text-[#2B2118] antialiased">
         <LanguageProvider>{children}</LanguageProvider>

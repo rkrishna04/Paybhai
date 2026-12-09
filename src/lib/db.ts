@@ -16,6 +16,13 @@ export type User = {
   isAdmin: boolean;
 };
 
+export type PublicUser = {
+  id: string;
+  username: string;
+  name: string;
+  isAdmin: boolean;
+};
+
 export type Expense = {
   id: string;
   date: string;
@@ -151,6 +158,7 @@ const globalStore = globalThis as unknown as {
   __paybhaiDBv6?: DB;
   __paybhaiSql?: SqlRunner;
   __paybhaiSchemaReady?: Promise<void>;
+  __paybhaiSettingsCache?: { value: { notificationsEnabled: boolean }; expiresAt: number };
 };
 
 function getSql(): SqlRunner | null {
@@ -209,115 +217,122 @@ function cloneSeed(): DB {
 async function ensureNeonSchema(sql: SqlRunner): Promise<void> {
   if (!globalStore.__paybhaiSchemaReady) {
     globalStore.__paybhaiSchemaReady = (async () => {
-      await sql`
-        CREATE TABLE IF NOT EXISTS paybhai_users (
-          id TEXT PRIMARY KEY,
-          username TEXT UNIQUE NOT NULL,
-          password TEXT NOT NULL,
-          name TEXT NOT NULL,
-          is_admin BOOLEAN NOT NULL DEFAULT FALSE
-        )
-      `;
-      await sql`
-        CREATE TABLE IF NOT EXISTS paybhai_expenses (
-          id TEXT PRIMARY KEY,
-          date TEXT NOT NULL,
-          description TEXT NOT NULL,
-          amount DOUBLE PRECISION NOT NULL,
-          paid_by_id TEXT NOT NULL,
-          participant_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
-          created_at TEXT NOT NULL
-        )
-      `;
-      await sql`
-        CREATE TABLE IF NOT EXISTS paybhai_payments (
-          id TEXT PRIMARY KEY,
-          date TEXT NOT NULL,
-          from_id TEXT NOT NULL,
-          to_id TEXT NOT NULL,
-          amount DOUBLE PRECISION NOT NULL,
-          note TEXT,
-          status TEXT NOT NULL DEFAULT 'confirmed',
-          created_by_id TEXT,
-          confirmed_by_id TEXT,
-          confirmed_at TEXT,
-          rejection_reason TEXT,
-          idempotency_key TEXT,
-          created_at TEXT NOT NULL
-        )
-      `;
-      await sql`ALTER TABLE paybhai_payments ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'confirmed'`;
-      await sql`ALTER TABLE paybhai_payments ADD COLUMN IF NOT EXISTS created_by_id TEXT`;
-      await sql`ALTER TABLE paybhai_payments ADD COLUMN IF NOT EXISTS confirmed_by_id TEXT`;
-      await sql`ALTER TABLE paybhai_payments ADD COLUMN IF NOT EXISTS confirmed_at TEXT`;
-      await sql`ALTER TABLE paybhai_payments ADD COLUMN IF NOT EXISTS rejection_reason TEXT`;
-      await sql`ALTER TABLE paybhai_payments ADD COLUMN IF NOT EXISTS idempotency_key TEXT`;
-      await sql`
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_paybhai_payments_idempotency
-        ON paybhai_payments (idempotency_key)
-        WHERE idempotency_key IS NOT NULL
-      `;
-      await sql`
-        CREATE TABLE IF NOT EXISTS paybhai_sessions (
-          id TEXT PRIMARY KEY,
-          user_id TEXT NOT NULL,
-          username TEXT NOT NULL,
-          name TEXT NOT NULL,
-          login_at TEXT NOT NULL,
-          logout_at TEXT,
-          duration_seconds INTEGER,
-          user_agent TEXT
-        )
-      `;
-      await sql`
-        CREATE TABLE IF NOT EXISTS paybhai_messages (
-          id TEXT PRIMARY KEY,
-          to_user_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
-          from_user_id TEXT NOT NULL,
-          title TEXT NOT NULL,
-          body TEXT NOT NULL,
-          expense_id TEXT,
-          read_by JSONB NOT NULL DEFAULT '[]'::jsonb,
-          created_at TEXT NOT NULL
-        )
-      `;
-      await sql`
-        CREATE TABLE IF NOT EXISTS paybhai_push_subscriptions (
-          endpoint TEXT PRIMARY KEY,
-          user_id TEXT NOT NULL,
-          p256dh TEXT NOT NULL,
-          auth TEXT NOT NULL,
-          updated_at TEXT NOT NULL
-        )
-      `;
-      await sql`
-        CREATE TABLE IF NOT EXISTS paybhai_settings (
-          key TEXT PRIMARY KEY,
-          value JSONB NOT NULL
-        )
-      `;
+      // Batch all DDL + migrations into ONE single Neon HTTP transaction round-trip
+      const [, , , , , , , , , , , , existingUsersRows] = (await sql.transaction([
+        sql`
+          CREATE TABLE IF NOT EXISTS paybhai_users (
+            id TEXT PRIMARY KEY,
+            username TEXT UNIQUE NOT NULL,
+            password TEXT NOT NULL,
+            name TEXT NOT NULL,
+            is_admin BOOLEAN NOT NULL DEFAULT FALSE
+          )
+        `,
+        sql`
+          CREATE TABLE IF NOT EXISTS paybhai_expenses (
+            id TEXT PRIMARY KEY,
+            date TEXT NOT NULL,
+            description TEXT NOT NULL,
+            amount DOUBLE PRECISION NOT NULL,
+            paid_by_id TEXT NOT NULL,
+            participant_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+            created_at TEXT NOT NULL
+          )
+        `,
+        sql`
+          CREATE TABLE IF NOT EXISTS paybhai_payments (
+            id TEXT PRIMARY KEY,
+            date TEXT NOT NULL,
+            from_id TEXT NOT NULL,
+            to_id TEXT NOT NULL,
+            amount DOUBLE PRECISION NOT NULL,
+            note TEXT,
+            status TEXT NOT NULL DEFAULT 'confirmed',
+            created_by_id TEXT,
+            confirmed_by_id TEXT,
+            confirmed_at TEXT,
+            rejection_reason TEXT,
+            idempotency_key TEXT,
+            created_at TEXT NOT NULL
+          )
+        `,
+        sql`ALTER TABLE paybhai_payments ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'confirmed'`,
+        sql`ALTER TABLE paybhai_payments ADD COLUMN IF NOT EXISTS created_by_id TEXT`,
+        sql`ALTER TABLE paybhai_payments ADD COLUMN IF NOT EXISTS confirmed_by_id TEXT`,
+        sql`ALTER TABLE paybhai_payments ADD COLUMN IF NOT EXISTS confirmed_at TEXT`,
+        sql`ALTER TABLE paybhai_payments ADD COLUMN IF NOT EXISTS rejection_reason TEXT`,
+        sql`ALTER TABLE paybhai_payments ADD COLUMN IF NOT EXISTS idempotency_key TEXT`,
+        sql`
+          CREATE UNIQUE INDEX IF NOT EXISTS idx_paybhai_payments_idempotency
+          ON paybhai_payments (idempotency_key)
+          WHERE idempotency_key IS NOT NULL
+        `,
+        sql`
+          CREATE TABLE IF NOT EXISTS paybhai_sessions (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            username TEXT NOT NULL,
+            name TEXT NOT NULL,
+            login_at TEXT NOT NULL,
+            logout_at TEXT,
+            duration_seconds INTEGER,
+            user_agent TEXT
+          )
+        `,
+        sql`
+          CREATE TABLE IF NOT EXISTS paybhai_messages (
+            id TEXT PRIMARY KEY,
+            to_user_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+            from_user_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            body TEXT NOT NULL,
+            expense_id TEXT,
+            read_by JSONB NOT NULL DEFAULT '[]'::jsonb,
+            created_at TEXT NOT NULL
+          )
+        `,
+        sql`SELECT COUNT(*)::int AS cnt FROM paybhai_users`,
+      ])) as AnyRow[][];
 
-      // Seed default users once if table is empty
-      const existingUsers = (await sql`SELECT COUNT(*)::int AS cnt FROM paybhai_users`) as { cnt: number }[];
-      if ((existingUsers[0]?.cnt ?? 0) === 0) {
+      await sql.transaction([
+        sql`
+          CREATE TABLE IF NOT EXISTS paybhai_push_subscriptions (
+            endpoint TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            p256dh TEXT NOT NULL,
+            auth TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )
+        `,
+        sql`
+          CREATE TABLE IF NOT EXISTS paybhai_settings (
+            key TEXT PRIMARY KEY,
+            value JSONB NOT NULL
+          )
+        `,
+        sql`
+          INSERT INTO paybhai_settings (key, value)
+          VALUES ('notificationsEnabled', 'true'::jsonb)
+          ON CONFLICT (key) DO NOTHING
+        `,
+      ]);
+
+      const cnt = Number(existingUsersRows?.[0]?.cnt ?? 0);
+      if (cnt === 0) {
         const seed = cloneSeed();
-        for (const u of seed.users) {
-          await sql`
-            INSERT INTO paybhai_users (id, username, password, name, is_admin)
-            VALUES (${u.id}, ${u.username}, ${u.password}, ${u.name}, ${u.isAdmin})
-            ON CONFLICT (id) DO NOTHING
-          `;
+        if (seed.users.length > 0) {
+          await sql.transaction(
+            seed.users.map(
+              (u) => sql`
+                INSERT INTO paybhai_users (id, username, password, name, is_admin)
+                VALUES (${u.id}, ${u.username}, ${u.password}, ${u.name}, ${u.isAdmin})
+                ON CONFLICT (id) DO NOTHING
+              `
+            )
+          );
         }
       }
-
-      // Seed default settings row
-      await sql`
-        INSERT INTO paybhai_settings (key, value)
-        VALUES ('notificationsEnabled', 'true'::jsonb)
-        ON CONFLICT (key) DO NOTHING
-      `;
     })().catch((err) => {
-      // Reset cached promise on failure so next request can retry
       globalStore.__paybhaiSchemaReady = undefined;
       throw err;
     });
@@ -325,7 +340,7 @@ async function ensureNeonSchema(sql: SqlRunner): Promise<void> {
   await globalStore.__paybhaiSchemaReady;
 }
 
-// --- LOCAL / TMP FALLBACK HELPERS (used only when DATABASE_URL is not configured) ---
+// --- LOCAL / TMP FALLBACK HELPERS ---
 function readLocalDB(): DB {
   if (globalStore.__paybhaiDBv6) {
     return globalStore.__paybhaiDBv6;
@@ -372,6 +387,15 @@ function mapUser(r: AnyRow): User {
     id: String(r.id),
     username: String(r.username),
     password: String(r.password),
+    name: String(r.name),
+    isAdmin: Boolean(r.is_admin),
+  };
+}
+
+function mapPublicUser(r: AnyRow): PublicUser {
+  return {
+    id: String(r.id),
+    username: String(r.username),
     name: String(r.name),
     isAdmin: Boolean(r.is_admin),
   };
@@ -448,15 +472,38 @@ function mapPushSub(r: AnyRow): PushSubscriptionRecord {
   };
 }
 
+function sortExpensesDesc(list: Expense[]): Expense[] {
+  return [...list].sort((a, b) => {
+    const d = new Date(b.date).getTime() - new Date(a.date).getTime();
+    if (d !== 0) return d;
+    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+  });
+}
+
+function sortPaymentsDesc(list: Payment[]): Payment[] {
+  return [...list].sort((a, b) => {
+    const d = new Date(b.date).getTime() - new Date(a.date).getTime();
+    if (d !== 0) return d;
+    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+  });
+}
+
 // --- USERS ---
-export async function getUsers(): Promise<User[]> {
+export async function getUsers(): Promise<PublicUser[]> {
   const sql = getSql();
   if (sql) {
     await ensureNeonSchema(sql);
-    const rows = (await sql`SELECT id, username, password, name, is_admin FROM paybhai_users ORDER BY id ASC`) as AnyRow[];
-    return rows.map(mapUser);
+    const rows = (await sql`
+      SELECT id, username, name, is_admin FROM paybhai_users ORDER BY id ASC
+    `) as AnyRow[];
+    return rows.map(mapPublicUser);
   }
-  return readLocalDB().users;
+  return readLocalDB().users.map(({ id, username, name, isAdmin }) => ({
+    id,
+    username,
+    name,
+    isAdmin,
+  }));
 }
 
 export async function getUserByUsername(username: string): Promise<User | undefined> {
@@ -474,28 +521,138 @@ export async function getUserByUsername(username: string): Promise<User | undefi
   return readLocalDB().users.find((u) => u.username.toLowerCase() === username.toLowerCase());
 }
 
-export async function getUserById(id: string): Promise<User | undefined> {
+export async function getUserById(id: string): Promise<PublicUser | undefined> {
   const sql = getSql();
   if (sql) {
     await ensureNeonSchema(sql);
     const rows = (await sql`
-      SELECT id, username, password, name, is_admin
+      SELECT id, username, name, is_admin
       FROM paybhai_users
       WHERE id = ${id}
       LIMIT 1
     `) as AnyRow[];
-    return rows[0] ? mapUser(rows[0]) : undefined;
+    return rows[0] ? mapPublicUser(rows[0]) : undefined;
   }
-  return readLocalDB().users.find((u) => u.id === id);
+  const u = readLocalDB().users.find((x) => x.id === id);
+  return u ? { id: u.id, username: u.username, name: u.name, isAdmin: u.isAdmin } : undefined;
+}
+
+export async function addUser(data: {
+  name: string;
+  username: string;
+  passwordHash: string;
+  isAdmin?: boolean;
+}): Promise<{ ok: true; user: PublicUser } | { ok: false; code: "duplicate" }> {
+  const cleanName = data.name.trim();
+  const cleanUsername = data.username.trim().toLowerCase();
+  const isAdmin = Boolean(data.isAdmin);
+  const newUser: User = {
+    id: `u_${uuidv4().slice(0, 8)}`,
+    username: cleanUsername,
+    password: data.passwordHash,
+    name: cleanName,
+    isAdmin,
+  };
+
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const dup = (await sql`
+      SELECT id FROM paybhai_users WHERE LOWER(username) = LOWER(${cleanUsername}) LIMIT 1
+    `) as AnyRow[];
+    if (dup[0]) return { ok: false, code: "duplicate" };
+
+    try {
+      await sql`
+        INSERT INTO paybhai_users (id, username, password, name, is_admin)
+        VALUES (${newUser.id}, ${newUser.username}, ${newUser.password}, ${newUser.name}, ${newUser.isAdmin})
+      `;
+    } catch (err: unknown) {
+      if ((err as { code?: string })?.code === "23505") {
+        return { ok: false, code: "duplicate" };
+      }
+      throw err;
+    }
+    return {
+      ok: true,
+      user: {
+        id: newUser.id,
+        username: newUser.username,
+        name: newUser.name,
+        isAdmin: newUser.isAdmin,
+      },
+    };
+  }
+
+  const db = readLocalDB();
+  if (db.users.some((u) => u.username.toLowerCase() === cleanUsername)) {
+    return { ok: false, code: "duplicate" };
+  }
+  db.users.push(newUser);
+  writeLocalDB(db);
+  return {
+    ok: true,
+    user: {
+      id: newUser.id,
+      username: newUser.username,
+      name: newUser.name,
+      isAdmin: newUser.isAdmin,
+    },
+  };
+}
+
+export async function updateUserPassword(userId: string, passwordHash: string): Promise<boolean> {
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const rows = (await sql`
+      UPDATE paybhai_users SET password = ${passwordHash} WHERE id = ${userId} RETURNING id
+    `) as AnyRow[];
+    return Boolean(rows[0]);
+  }
+  const db = readLocalDB();
+  const u = db.users.find((x) => x.id === userId);
+  if (!u) return false;
+  u.password = passwordHash;
+  writeLocalDB(db);
+  return true;
+}
+
+export async function removeUser(userId: string): Promise<PublicUser | null> {
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const [deletedRows] = (await sql.transaction([
+      sql`DELETE FROM paybhai_users WHERE id = ${userId} RETURNING id, username, name, is_admin`,
+      sql`DELETE FROM paybhai_sessions WHERE user_id = ${userId}`,
+      sql`DELETE FROM paybhai_push_subscriptions WHERE user_id = ${userId}`,
+    ])) as AnyRow[][];
+    return deletedRows?.[0] ? mapPublicUser(deletedRows[0]) : null;
+  }
+  const db = readLocalDB();
+  const idx = db.users.findIndex((u) => u.id === userId);
+  if (idx === -1) return null;
+  const [removed] = db.users.splice(idx, 1);
+  db.sessions = db.sessions.filter((s) => s.userId !== userId);
+  db.pushSubscriptions = db.pushSubscriptions.filter((s) => s.userId !== userId);
+  writeLocalDB(db);
+  return {
+    id: removed.id,
+    username: removed.username,
+    name: removed.name,
+    isAdmin: removed.isAdmin,
+  };
 }
 
 export async function clearAllTransactions(): Promise<void> {
   const sql = getSql();
   if (sql) {
     await ensureNeonSchema(sql);
-    await sql`DELETE FROM paybhai_expenses`;
-    await sql`DELETE FROM paybhai_payments`;
-    await sql`DELETE FROM paybhai_messages`;
+    await sql.transaction([
+      sql`DELETE FROM paybhai_expenses`,
+      sql`DELETE FROM paybhai_payments`,
+      sql`DELETE FROM paybhai_messages`,
+    ]);
     return;
   }
   const db = readLocalDB();
@@ -571,11 +728,7 @@ export async function getExpenses(): Promise<Expense[]> {
     `) as AnyRow[];
     return rows.map(mapExpense);
   }
-  return [...readLocalDB().expenses].sort((a, b) => {
-    const d = new Date(b.date).getTime() - new Date(a.date).getTime();
-    if (d !== 0) return d;
-    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-  });
+  return sortExpensesDesc(readLocalDB().expenses);
 }
 
 export async function getExpenseById(id: string): Promise<Expense | undefined> {
@@ -685,8 +838,6 @@ export async function deleteExpense(id: string): Promise<Expense | null> {
 }
 
 // --- SETTLEMENT PAYMENTS CRUD ---
-const PAYMENT_COLS = `id, date, from_id, to_id, amount, note, status, created_by_id, confirmed_by_id, confirmed_at, rejection_reason, idempotency_key, created_at`;
-
 export async function getPayments(): Promise<Payment[]> {
   const sql = getSql();
   if (sql) {
@@ -698,11 +849,7 @@ export async function getPayments(): Promise<Payment[]> {
     `) as AnyRow[];
     return rows.map(mapPayment);
   }
-  return [...readLocalDB().payments].sort((a, b) => {
-    const d = new Date(b.date).getTime() - new Date(a.date).getTime();
-    if (d !== 0) return d;
-    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-  });
+  return sortPaymentsDesc(readLocalDB().payments);
 }
 
 export async function getPaymentById(id: string): Promise<Payment | undefined> {
@@ -764,43 +911,47 @@ export async function addPayment(data: {
       }
     }
 
-    const inserted = (await sql`
-      INSERT INTO paybhai_payments (
-        id, date, from_id, to_id, amount, note, status,
-        created_by_id, confirmed_by_id, confirmed_at, idempotency_key, created_at
-      )
-      VALUES (
-        ${payment.id},
-        ${payment.date},
-        ${payment.fromId},
-        ${payment.toId},
-        ${payment.amount},
-        ${payment.note ?? null},
-        ${payment.status},
-        ${payment.createdById ?? null},
-        ${payment.confirmedById ?? null},
-        ${payment.confirmedAt ?? null},
-        ${payment.idempotencyKey ?? null},
-        ${payment.createdAt}
-      )
-      ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
-      RETURNING id, date, from_id, to_id, amount, note, status, created_by_id, confirmed_by_id, confirmed_at, rejection_reason, idempotency_key, created_at
-    `) as AnyRow[];
-
-    if (inserted[0]) {
-      return { payment: mapPayment(inserted[0]), duplicate: false };
-    }
-    if (cleanKey) {
-      const replayRows = (await sql`
-        SELECT id, date, from_id, to_id, amount, note, status, created_by_id, confirmed_by_id, confirmed_at, rejection_reason, idempotency_key, created_at
-        FROM paybhai_payments
-        WHERE idempotency_key = ${cleanKey}
-        LIMIT 1
+    try {
+      const inserted = (await sql`
+        INSERT INTO paybhai_payments (
+          id, date, from_id, to_id, amount, note, status,
+          created_by_id, confirmed_by_id, confirmed_at, idempotency_key, created_at
+        )
+        VALUES (
+          ${payment.id},
+          ${payment.date},
+          ${payment.fromId},
+          ${payment.toId},
+          ${payment.amount},
+          ${payment.note ?? null},
+          ${payment.status},
+          ${payment.createdById ?? null},
+          ${payment.confirmedById ?? null},
+          ${payment.confirmedAt ?? null},
+          ${payment.idempotencyKey ?? null},
+          ${payment.createdAt}
+        )
+        RETURNING id, date, from_id, to_id, amount, note, status, created_by_id, confirmed_by_id, confirmed_at, rejection_reason, idempotency_key, created_at
       `) as AnyRow[];
-      if (replayRows[0]) {
-        return { payment: mapPayment(replayRows[0]), duplicate: true };
+
+      if (inserted[0]) {
+        return { payment: mapPayment(inserted[0]), duplicate: false };
       }
+    } catch (err: unknown) {
+      if ((err as { code?: string })?.code === "23505" && cleanKey) {
+        const replayRows = (await sql`
+          SELECT id, date, from_id, to_id, amount, note, status, created_by_id, confirmed_by_id, confirmed_at, rejection_reason, idempotency_key, created_at
+          FROM paybhai_payments
+          WHERE idempotency_key = ${cleanKey}
+          LIMIT 1
+        `) as AnyRow[];
+        if (replayRows[0]) {
+          return { payment: mapPayment(replayRows[0]), duplicate: true };
+        }
+      }
+      throw err;
     }
+
     return { payment, duplicate: false };
   }
 
@@ -896,8 +1047,6 @@ export async function deletePayment(id: string): Promise<Payment | null> {
   return removed;
 }
 
-void PAYMENT_COLS;
-
 // --- SESSIONS ---
 export async function startSession(
   userId: string,
@@ -973,8 +1122,13 @@ export async function getSessions(): Promise<Session[]> {
   return readLocalDB().sessions;
 }
 
-// --- SETTINGS ---
+// --- SETTINGS (30s in-memory TTL cache to eliminate repeated queries) ---
 export async function getSettings(): Promise<{ notificationsEnabled: boolean }> {
+  const nowMs = Date.now();
+  if (globalStore.__paybhaiSettingsCache && globalStore.__paybhaiSettingsCache.expiresAt > nowMs) {
+    return globalStore.__paybhaiSettingsCache.value;
+  }
+
   const sql = getSql();
   if (sql) {
     await ensureNeonSchema(sql);
@@ -982,14 +1136,20 @@ export async function getSettings(): Promise<{ notificationsEnabled: boolean }> 
       SELECT value FROM paybhai_settings WHERE key = 'notificationsEnabled' LIMIT 1
     `) as AnyRow[];
     const val = rows[0]?.value;
-    if (typeof val === "boolean") return { notificationsEnabled: val };
-    if (val === "false") return { notificationsEnabled: false };
-    return { notificationsEnabled: true };
+    const result = {
+      notificationsEnabled: !(val === false || val === "false"),
+    };
+    globalStore.__paybhaiSettingsCache = { value: result, expiresAt: nowMs + 30_000 };
+    return result;
   }
   return readLocalDB().settings;
 }
 
 export async function setNotificationsEnabled(enabled: boolean): Promise<void> {
+  globalStore.__paybhaiSettingsCache = {
+    value: { notificationsEnabled: enabled },
+    expiresAt: Date.now() + 30_000,
+  };
   const sql = getSql();
   if (sql) {
     await ensureNeonSchema(sql);
@@ -1013,35 +1173,58 @@ export async function addMessage(data: {
   body: string;
   expenseId?: string;
 }): Promise<Message> {
-  const msg: Message = {
+  const [created] = await addMessagesBatch([data]);
+  return created;
+}
+
+export async function addMessagesBatch(
+  items: {
+    toUserIds: string[];
+    fromUserId: string;
+    title: string;
+    body: string;
+    expenseId?: string;
+  }[]
+): Promise<Message[]> {
+  if (items.length === 0) return [];
+  const now = new Date().toISOString();
+  const created: Message[] = items.map((d) => ({
     id: uuidv4(),
-    ...data,
+    ...d,
     readBy: [],
-    createdAt: new Date().toISOString(),
-  };
+    createdAt: now,
+  }));
+
   const sql = getSql();
   if (sql) {
     await ensureNeonSchema(sql);
-    await sql`
-      INSERT INTO paybhai_messages (id, to_user_ids, from_user_id, title, body, expense_id, read_by, created_at)
-      VALUES (
-        ${msg.id},
-        ${JSON.stringify(msg.toUserIds)}::jsonb,
-        ${msg.fromUserId},
-        ${msg.title},
-        ${msg.body},
-        ${msg.expenseId ?? null},
-        '[]'::jsonb,
-        ${msg.createdAt}
+    await sql.transaction(
+      created.map(
+        (msg) => sql`
+          INSERT INTO paybhai_messages (id, to_user_ids, from_user_id, title, body, expense_id, read_by, created_at)
+          VALUES (
+            ${msg.id},
+            ${JSON.stringify(msg.toUserIds)}::jsonb,
+            ${msg.fromUserId},
+            ${msg.title},
+            ${msg.body},
+            ${msg.expenseId ?? null},
+            '[]'::jsonb,
+            ${msg.createdAt}
+          )
+        `
       )
-    `;
-    return msg;
+    );
+    return created;
   }
+
   const db = readLocalDB();
-  db.messages.unshift(msg);
+  for (let i = created.length - 1; i >= 0; i--) {
+    db.messages.unshift(created[i]);
+  }
   if (db.messages.length > 300) db.messages = db.messages.slice(0, 300);
   writeLocalDB(db);
-  return msg;
+  return created;
 }
 
 export async function getMessagesForUser(userId: string): Promise<Message[]> {
@@ -1053,11 +1236,11 @@ export async function getMessagesForUser(userId: string): Promise<Message[]> {
       FROM paybhai_messages
       WHERE to_user_ids ? ${userId}
       ORDER BY created_at DESC
-      LIMIT 100
+      LIMIT 60
     `) as AnyRow[];
     return rows.map(mapMessage);
   }
-  return readLocalDB().messages.filter((m) => m.toUserIds.includes(userId));
+  return readLocalDB().messages.filter((m) => m.toUserIds.includes(userId)).slice(0, 60);
 }
 
 export async function markMessageRead(messageId: string, userId: string): Promise<void> {
@@ -1086,6 +1269,28 @@ export async function markMessageRead(messageId: string, userId: string): Promis
     m.readBy.push(userId);
     writeLocalDB(db);
   }
+}
+
+export async function markAllMessagesRead(userId: string): Promise<void> {
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    await sql`
+      UPDATE paybhai_messages
+      SET read_by = read_by || ${JSON.stringify([userId])}::jsonb
+      WHERE to_user_ids ? ${userId} AND NOT (read_by ? ${userId})
+    `;
+    return;
+  }
+  const db = readLocalDB();
+  let changed = false;
+  for (const m of db.messages) {
+    if (m.toUserIds.includes(userId) && !m.readBy.includes(userId)) {
+      m.readBy.push(userId);
+      changed = true;
+    }
+  }
+  if (changed) writeLocalDB(db);
 }
 
 function buildFormulaText(
@@ -1120,14 +1325,13 @@ function buildFormulaText(
   return `${parts.join(" · ")} = All Settled (₹0)`;
 }
 
-// --- PERSONAL LEDGER (STRICTLY SCOPED TO ONE USER, WITH AUTO +/- NETTING & BREAKDOWN) ---
-export async function getPersonalLedger(userId: string) {
-  const [users, allExpenses, allPayments] = await Promise.all([
-    getUsers(),
-    getExpenses(),
-    getPayments(),
-  ]);
-
+// --- PURE IN-MEMORY COMPUTE HELPERS (ZERO EXTRA DB QUERIES) ---
+export function computePersonalLedger(
+  userId: string,
+  users: PublicUser[],
+  allExpenses: Expense[],
+  allPayments: Payment[]
+) {
   const me = users.find((u) => u.id === userId);
   const myName = me?.name || "You";
 
@@ -1322,14 +1526,11 @@ export async function getPersonalLedger(userId: string) {
   };
 }
 
-// --- ADMIN ONLY: FULL GROUP OVERVIEW ---
-export async function getPersonTotals() {
-  const [users, expenses, payments] = await Promise.all([
-    getUsers(),
-    getExpenses(),
-    getPayments(),
-  ]);
-
+export function computePersonTotals(
+  users: PublicUser[],
+  expenses: Expense[],
+  payments: Payment[]
+) {
   const totals: Record<
     string,
     { paid: number; share: number; sent: number; received: number; net: number; name: string }
@@ -1365,13 +1566,11 @@ export async function getPersonTotals() {
   return totals;
 }
 
-export async function getAllPairwiseSettlements(): Promise<GroupPairwiseSettlement[]> {
-  const [users, expenses, payments] = await Promise.all([
-    getUsers(),
-    getExpenses(),
-    getPayments(),
-  ]);
-
+export function computeAllPairwiseSettlements(
+  users: PublicUser[],
+  expenses: Expense[],
+  payments: Payment[]
+): GroupPairwiseSettlement[] {
   const results: GroupPairwiseSettlement[] = [];
 
   for (let i = 0; i < users.length; i++) {
@@ -1466,4 +1665,125 @@ export async function getAllPairwiseSettlements(): Promise<GroupPairwiseSettleme
   }
 
   return results.sort((a, b) => b.amount - a.amount);
+}
+
+// --- SINGLE-ROUND-TRIP SNAPSHOT & DASHBOARD BUNDLE ---
+export async function getLedgerSnapshot(): Promise<{
+  users: PublicUser[];
+  expenses: Expense[];
+  payments: Payment[];
+}> {
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const [uRows, eRows, pRows] = (await sql.transaction([
+      sql`SELECT id, username, name, is_admin FROM paybhai_users ORDER BY id ASC`,
+      sql`SELECT id, date, description, amount, paid_by_id, participant_ids, created_at FROM paybhai_expenses ORDER BY date DESC, created_at DESC`,
+      sql`SELECT id, date, from_id, to_id, amount, note, status, created_by_id, confirmed_by_id, confirmed_at, rejection_reason, idempotency_key, created_at FROM paybhai_payments ORDER BY date DESC, created_at DESC`,
+    ])) as AnyRow[][];
+    return {
+      users: (uRows || []).map(mapPublicUser),
+      expenses: (eRows || []).map(mapExpense),
+      payments: (pRows || []).map(mapPayment),
+    };
+  }
+  const db = readLocalDB();
+  return {
+    users: db.users.map(({ id, username, name, isAdmin }) => ({
+      id,
+      username,
+      name,
+      isAdmin,
+    })),
+    expenses: sortExpensesDesc(db.expenses),
+    payments: sortPaymentsDesc(db.payments),
+  };
+}
+
+export async function getDashboardBundle(
+  userId: string,
+  includeMessages = true
+): Promise<{
+  activeUser: PublicUser | null;
+  users: PublicUser[];
+  myLedger: ReturnType<typeof computePersonalLedger> | null;
+  adminOverview: {
+    expenses: Expense[];
+    payments: Payment[];
+    totals: ReturnType<typeof computePersonTotals>;
+    settlements: GroupPairwiseSettlement[];
+  } | null;
+  messages: Message[];
+}> {
+  const sql = getSql();
+  let users: PublicUser[];
+  let expenses: Expense[];
+  let payments: Payment[];
+  let messages: Message[] = [];
+
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const queries = [
+      sql`SELECT id, username, name, is_admin FROM paybhai_users ORDER BY id ASC`,
+      sql`SELECT id, date, description, amount, paid_by_id, participant_ids, created_at FROM paybhai_expenses ORDER BY date DESC, created_at DESC`,
+      sql`SELECT id, date, from_id, to_id, amount, note, status, created_by_id, confirmed_by_id, confirmed_at, rejection_reason, idempotency_key, created_at FROM paybhai_payments ORDER BY date DESC, created_at DESC`,
+    ];
+    if (includeMessages) {
+      queries.push(
+        sql`SELECT id, to_user_ids, from_user_id, title, body, expense_id, read_by, created_at FROM paybhai_messages WHERE to_user_ids ? ${userId} ORDER BY created_at DESC LIMIT 60`
+      );
+    }
+    const results = (await sql.transaction(queries)) as AnyRow[][];
+    users = (results[0] || []).map(mapPublicUser);
+    expenses = (results[1] || []).map(mapExpense);
+    payments = (results[2] || []).map(mapPayment);
+    if (includeMessages) {
+      messages = (results[3] || []).map(mapMessage);
+    }
+  } else {
+    const db = readLocalDB();
+    users = db.users.map(({ id, username, name, isAdmin }) => ({
+      id,
+      username,
+      name,
+      isAdmin,
+    }));
+    expenses = sortExpensesDesc(db.expenses);
+    payments = sortPaymentsDesc(db.payments);
+    if (includeMessages) {
+      messages = db.messages.filter((m) => m.toUserIds.includes(userId)).slice(0, 60);
+    }
+  }
+
+  const activeUser = users.find((u) => u.id === userId) || null;
+  if (!activeUser) {
+    return { activeUser: null, users: [], myLedger: null, adminOverview: null, messages: [] };
+  }
+
+  const myLedger = computePersonalLedger(userId, users, expenses, payments);
+  const adminOverview = activeUser.isAdmin
+    ? {
+        expenses,
+        payments,
+        totals: computePersonTotals(users, expenses, payments),
+        settlements: computeAllPairwiseSettlements(users, expenses, payments),
+      }
+    : null;
+
+  return { activeUser, users, myLedger, adminOverview, messages };
+}
+
+export async function getPersonalLedger(userId: string) {
+  const { users, expenses, payments } = await getLedgerSnapshot();
+  return computePersonalLedger(userId, users, expenses, payments);
+}
+
+export async function getPersonTotals() {
+  const { users, expenses, payments } = await getLedgerSnapshot();
+  return computePersonTotals(users, expenses, payments);
+}
+
+export async function getAllPairwiseSettlements(): Promise<GroupPairwiseSettlement[]> {
+  const { users, expenses, payments } = await getLedgerSnapshot();
+  return computeAllPairwiseSettlements(users, expenses, payments);
 }

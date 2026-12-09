@@ -1,4 +1,4 @@
-export type User = { id: string; name: string; isAdmin: boolean };
+export type User = { id: string; username?: string; name: string; isAdmin: boolean };
 
 export type Expense = {
   id: string;

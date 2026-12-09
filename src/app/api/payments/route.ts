@@ -1,21 +1,30 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
-import { getPayments, addPayment, getUsers, getSettings, addMessage } from "@/lib/db";
+import {
+  addMessage,
+  addPayment,
+  getDashboardBundle,
+  getPayments,
+  getSettings,
+  getUsers,
+} from "@/lib/db";
 import { sendPushToUsers } from "@/lib/push";
+import { jsonNoStore } from "@/lib/http";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 export async function GET() {
   const user = await getCurrentUser();
-  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!user) return jsonNoStore({ error: "Unauthorized" }, 401);
   const all = await getPayments();
   const visible = user.isAdmin ? all : all.filter((p) => p.fromId === user.userId || p.toId === user.userId);
-  return NextResponse.json({ payments: visible });
+  return jsonNoStore({ payments: visible });
 }
 
 export async function POST(req: NextRequest) {
   const user = await getCurrentUser();
-  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!user) return jsonNoStore({ error: "Unauthorized" }, 401);
   try {
     const body = await req.json();
     const { date, fromId, toId, amount, note, idempotencyKey } = body;
@@ -32,26 +41,26 @@ export async function POST(req: NextRequest) {
       numericAmount <= 0 ||
       numericAmount > 10_000_000
     ) {
-      return NextResponse.json({ error: "Please fill all payment fields with valid values" }, { status: 400 });
+      return jsonNoStore({ error: "Please fill all payment fields with valid values" }, 400);
     }
     if (fromId === toId) {
-      return NextResponse.json({ error: "Payer and receiver cannot be the same person" }, { status: 400 });
+      return jsonNoStore({ error: "Payer and receiver cannot be the same person" }, 400);
     }
     if (!user.isAdmin && fromId !== user.userId && toId !== user.userId) {
-      return NextResponse.json({ error: "You can only record payments involving you" }, { status: 403 });
+      return jsonNoStore({ error: "You can only record payments involving you" }, 403);
     }
 
     const users = await getUsers();
     const fromUser = users.find((u) => u.id === fromId);
     const toUser = users.find((u) => u.id === toId);
     if (!fromUser || !toUser) {
-      return NextResponse.json({ error: "Invalid payer or receiver selected" }, { status: 400 });
+      return jsonNoStore({ error: "Invalid payer or receiver selected" }, 400);
     }
 
     // Two-sided verification rule:
     // - If the receiver logs it ("Mark Received"), receipt is already confirmed.
-    // - If Admin logs between two other members, treat as confirmed settlement.
-    // - If the payer logs it ("Mark Paid"), it stays "pending" until the receiver confirms!
+    // - If Admin logs between two third-party members, treat as confirmed settlement.
+    // - If the payer logs it ("Mark Paid"), it stays "pending" until the receiver confirms.
     const isReceiverLogging = user.userId === toId;
     const isAdminThirdParty = user.isAdmin && fromId !== user.userId && toId !== user.userId;
     const initialStatus = isReceiverLogging || isAdminThirdParty ? "confirmed" : "pending";
@@ -70,51 +79,65 @@ export async function POST(req: NextRequest) {
       idempotencyKey: typeof idempotencyKey === "string" ? idempotencyKey.slice(0, 100) : undefined,
     });
 
-    if (!duplicate) {
-      const settings = await getSettings();
-      if (settings.notificationsEnabled) {
-        const noteText = payment.note ? ` (${payment.note})` : "";
-        if (payment.status === "pending") {
-          const title = `Paybhai · ₹${payment.amount} Marked Paid ⏳`;
-          const msgBody = `${fromUser.name} marked ₹${payment.amount} as paid to ${toUser.name}${noteText}. Please open Paybhai and tap "Confirm Received".`;
-          await addMessage({
+    const [settings, bundle] = await Promise.all([
+      getSettings(),
+      getDashboardBundle(user.userId, true),
+    ]);
+
+    if (!duplicate && settings.notificationsEnabled) {
+      const noteText = payment.note ? ` (${payment.note})` : "";
+      if (payment.status === "pending") {
+        const title = `Paybhai · ₹${payment.amount} Marked Paid ⏳`;
+        const msgBody = `${fromUser.name} marked ₹${payment.amount} as paid to ${toUser.name}${noteText}. Open Paybhai and tap "Received" to settle.`;
+        await Promise.all([
+          addMessage({
             toUserIds: [toId],
             fromUserId: user.userId,
             title,
             body: msgBody,
-          });
-          if (toId !== user.userId) {
-            await sendPushToUsers([toId], {
-              title,
-              body: msgBody,
-              url: "/dashboard",
-              tag: `pay-pending-${payment.id}`,
-            });
-          }
-        } else {
-          const involved = Array.from(new Set([fromId, toId]));
-          const title = `Paybhai · ₹${payment.amount} Settled ✓`;
-          const msgBody = `${fromUser.name} paid ₹${payment.amount} to ${toUser.name}${noteText}.`;
-          await addMessage({
+          }),
+          toId !== user.userId
+            ? sendPushToUsers([toId], {
+                title,
+                body: msgBody,
+                url: "/dashboard",
+                tag: `pay-pending-${payment.id}`,
+              })
+            : Promise.resolve(),
+        ]);
+      } else {
+        const involved = Array.from(new Set([fromId, toId]));
+        const title = `Paybhai · ₹${payment.amount} Settled ✓`;
+        const msgBody = `${fromUser.name} paid ₹${payment.amount} to ${toUser.name}${noteText}.`;
+        const notifyTargets = involved.filter((uid) => uid !== user.userId);
+        await Promise.all([
+          addMessage({
             toUserIds: involved,
             fromUserId: user.userId,
             title,
             body: msgBody,
-          });
-          const notifyTargets = involved.filter((uid) => uid !== user.userId);
-          await sendPushToUsers(notifyTargets, {
+          }),
+          sendPushToUsers(notifyTargets, {
             title,
             body: msgBody,
             url: "/dashboard",
             tag: `pay-confirmed-${payment.id}`,
-          });
-        }
+          }),
+        ]);
       }
     }
 
-    return NextResponse.json({ ok: true, payment, duplicate });
+    return jsonNoStore({
+      ok: true,
+      payment,
+      duplicate,
+      users: bundle.users,
+      myLedger: bundle.myLedger,
+      adminOverview: bundle.adminOverview,
+      messages: bundle.messages,
+    });
   } catch (e) {
     console.error(e);
-    return NextResponse.json({ error: "Server error" }, { status: 500 });
+    return jsonNoStore({ error: "Server error" }, 500);
   }
 }

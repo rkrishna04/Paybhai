@@ -66,6 +66,9 @@ export default function NotificationManager({
 
   const syncSubscriptionWithServer = useCallback(async (forceCreate = false) => {
     if (typeof window === "undefined" || !("serviceWorker" in navigator)) return false;
+    if (!forceCreate && window.sessionStorage.getItem("paybhai_push_synced") === "1") {
+      return true;
+    }
     try {
       const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
       await navigator.serviceWorker.ready;
@@ -73,7 +76,7 @@ export default function NotificationManager({
 
       let sub = await reg.pushManager.getSubscription();
       if (!sub && forceCreate) {
-        const res = await fetch("/api/push/subscribe");
+        const res = await fetch("/api/push/subscribe", { cache: "no-store" });
         if (!res.ok) return false;
         const { publicKey } = await res.json();
         if (!publicKey) return false;
@@ -94,6 +97,7 @@ export default function NotificationManager({
               keys: json.keys,
             }),
           });
+          window.sessionStorage.setItem("paybhai_push_synced", "1");
           return true;
         }
       }
@@ -125,7 +129,11 @@ export default function NotificationManager({
 
     setPermission(Notification.permission);
 
-    if (Notification.permission === "granted" && !syncedRef.current) {
+    if (
+      Notification.permission === "granted" &&
+      !syncedRef.current &&
+      window.sessionStorage.getItem("paybhai_push_synced") !== "1"
+    ) {
       syncedRef.current = true;
       syncSubscriptionWithServer(true);
     }
@@ -136,8 +144,9 @@ export default function NotificationManager({
     const storageKey = `paybhai_seen_alerts_${userId}`;
 
     async function checkNewAlerts() {
+      if (document.visibilityState !== "visible") return;
       try {
-        const res = await fetch("/api/messages");
+        const res = await fetch("/api/messages", { cache: "no-store" });
         if (!res.ok) return;
         const data = await res.json();
         const msgs: { id: string; title: string; body: string; readBy: string[] }[] = data.messages || [];
@@ -167,7 +176,7 @@ export default function NotificationManager({
       }
     }
 
-    const timer = setInterval(checkNewAlerts, 20000);
+    const timer = setInterval(checkNewAlerts, 30000);
     return () => clearInterval(timer);
   }, [userId, onRefresh]);
 

@@ -26,6 +26,7 @@ export async function sendPushToUsers(
   userIds: string[],
   payload: { title: string; body: string; url?: string; tag?: string }
 ): Promise<{ sent: number; failed: number }> {
+  if (userIds.length === 0) return { sent: 0, failed: 0 };
   const subs = await getPushSubscriptionsForUsers(userIds);
   if (subs.length === 0) return { sent: 0, failed: 0 };
 
@@ -40,7 +41,7 @@ export async function sendPushToUsers(
   let sent = 0;
   let failed = 0;
 
-  await Promise.allSettled(
+  const pushAll = Promise.allSettled(
     subs.map(async (sub) => {
       try {
         await webpush.sendNotification(
@@ -48,18 +49,25 @@ export async function sendPushToUsers(
             endpoint: sub.endpoint,
             keys: sub.keys,
           },
-          dataStr
+          dataStr,
+          { timeout: 1200 }
         );
         sent++;
       } catch (err: unknown) {
         failed++;
         const statusCode = (err as { statusCode?: number })?.statusCode;
         if (statusCode === 404 || statusCode === 410) {
-          await removePushSubscription(sub.endpoint);
+          await removePushSubscription(sub.endpoint).catch(() => {});
         }
       }
     })
   );
+
+  // Strict 1.4s latency ceiling so slow push relays never stall user requests
+  await Promise.race([
+    pushAll,
+    new Promise((resolve) => setTimeout(resolve, 1400)),
+  ]);
 
   return { sent, failed };
 }
