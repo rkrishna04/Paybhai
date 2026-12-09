@@ -1,22 +1,11 @@
-# Paybhai Tracker
+# Paybhai Tracker (Neon PostgreSQL Edition)
 
-Full group expense tracker with **smart settlement** and **installable mobile app (PWA)** support for Android & iOS.
+Group expense tracker with **personal privacy**, **automatic +/- pairwise hisab**, **phone push notifications**, **installable mobile app (PWA)**, and **permanent Neon PostgreSQL storage**.
 
-## Features
+## Setup Neon PostgreSQL on Vercel (2 minutes)
 
-- Simple login (username + password)
-- Smart "Who should pay whom" final settlement
-- Person-wise balance (paid / share / net)
-- Add expense with custom participants
-- Notifications when new contribution is added (toggle from Admin)
-- Admin panel with login history & stay time
-- 1-Tap Installable Mobile App (Android & iOS)
-
-## Run locally
-
-```bash
-npm install
-npm run dev
-```
-
-Open http://localhost:3000
+1. Go to https://console.neon.tech → Create a free project (or open existing) → Copy the **Connection String** (`postgresql://...`).
+2. Open your Vercel project → **Settings** → **Environment Variables**.
+3. Add Key: `DATABASE_URL`, Value: your Neon connection string → **Save**.
+4. Go to **Deployments** → click **Redeploy**.
+5. Tables (`paybhai_users`, `paybhai_expenses`, `paybhai_payments`, `paybhai_sessions`, `paybhai_messages`, `paybhai_push_subscriptions`, `paybhai_settings`) and default users are created automatically on first request!

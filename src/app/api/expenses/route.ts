@@ -19,19 +19,23 @@ export async function GET() {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const myLedger = getPersonalLedger(user.userId);
-  const users = getUsers().map((u) => ({ id: u.id, name: u.name, isAdmin: u.isAdmin }));
+  const [myLedger, allUsers] = await Promise.all([
+    getPersonalLedger(user.userId),
+    getUsers(),
+  ]);
+  const users = allUsers.map((u) => ({ id: u.id, name: u.name, isAdmin: u.isAdmin }));
 
   if (user.isAdmin) {
+    const [expenses, payments, totals, settlements] = await Promise.all([
+      getExpenses(),
+      getPayments(),
+      getPersonTotals(),
+      getAllPairwiseSettlements(),
+    ]);
     return NextResponse.json({
       myLedger,
       users,
-      adminOverview: {
-        expenses: getExpenses(),
-        payments: getPayments(),
-        totals: getPersonTotals(),
-        settlements: getAllPairwiseSettlements(),
-      },
+      adminOverview: { expenses, payments, totals, settlements },
     });
   }
 
@@ -55,7 +59,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const expense = addExpense({
+    const expense = await addExpense({
       date,
       description: String(description).trim(),
       amount: Number(amount),
@@ -63,17 +67,16 @@ export async function POST(req: NextRequest) {
       participantIds,
     });
 
-    const settings = getSettings();
+    const settings = await getSettings();
     if (settings.notificationsEnabled) {
-      const users = getUsers();
+      const users = await getUsers();
       const payer = users.find((u) => u.id === paidById);
       const share = Math.round((Number(amount) / participantIds.length) * 100) / 100;
       const involvedIds = Array.from(new Set([...participantIds, paidById]));
       const notifyTargets = involvedIds.filter((id) => id !== user.userId);
 
-      // Save in-app message + send personalized +/- Push Notification to each involved person
       for (const targetId of involvedIds) {
-        const ledger = getPersonalLedger(targetId);
+        const ledger = await getPersonalLedger(targetId);
         const payEntry = ledger.toPay.find((x) => x.otherUserId === paidById);
         const recEntry = ledger.toReceive.find((x) => x.otherUserId === paidById);
 
@@ -91,7 +94,7 @@ export async function POST(req: NextRequest) {
         const title = `Paybhai · ₹${amount} (${expense.description})`;
         const msgBody = `${payer?.name || "Someone"} paid ₹${amount} for "${expense.description}" (Share: ₹${share} each).${statusNote}`;
 
-        addMessage({
+        await addMessage({
           toUserIds: [targetId],
           fromUserId: user.userId,
           title,

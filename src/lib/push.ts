@@ -26,7 +26,7 @@ export async function sendPushToUsers(
   userIds: string[],
   payload: { title: string; body: string; url?: string; tag?: string }
 ): Promise<{ sent: number; failed: number }> {
-  const subs = getPushSubscriptionsForUsers(userIds);
+  const subs = await getPushSubscriptionsForUsers(userIds);
   if (subs.length === 0) return { sent: 0, failed: 0 };
 
   ensureVapid();
@@ -55,7 +55,7 @@ export async function sendPushToUsers(
         failed++;
         const statusCode = (err as { statusCode?: number })?.statusCode;
         if (statusCode === 404 || statusCode === 410) {
-          removePushSubscription(sub.endpoint);
+          await removePushSubscription(sub.endpoint);
         }
       }
     })

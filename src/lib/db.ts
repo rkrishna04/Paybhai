@@ -1,10 +1,11 @@
 import fs from "fs";
 import path from "path";
 import { v4 as uuidv4 } from "uuid";
+import { neon } from "@neondatabase/serverless";
 import seedData from "../../data/db.json";
 
 const LOCAL_DB_PATH = path.join(process.cwd(), "data", "db.json");
-const TMP_DB_PATH = path.join("/tmp", "paybhai-v5-db.json");
+const TMP_DB_PATH = path.join("/tmp", "paybhai-v6-db.json");
 const ACTIVE_DB_PATH = process.env.VERCEL ? TMP_DB_PATH : LOCAL_DB_PATH;
 
 export type User = {
@@ -92,7 +93,7 @@ export type BreakdownItem = {
 export type PairwiseEntry = {
   otherUserId: string;
   otherUserName: string;
-  amount: number; // always positive (0 if settled)
+  amount: number;
   theyOweTotal: number;
   youOweTotal: number;
   youPaidTotal: number;
@@ -117,7 +118,50 @@ export type GroupPairwiseSettlement = {
   }[];
 };
 
-const globalStore = globalThis as unknown as { __paybhaiDBv5?: DB };
+function getConnectionString(): string | null {
+  const url =
+    process.env.DATABASE_URL ||
+    process.env.POSTGRES_URL ||
+    process.env.NEON_DATABASE_URL ||
+    "";
+  return url.trim() ? url.trim() : null;
+}
+
+export function getStorageStatus(): { mode: "neon" | "temporary"; label: string } {
+  if (getConnectionString()) {
+    return { mode: "neon", label: "Neon PostgreSQL (Permanent Cloud DB)" };
+  }
+  return { mode: "temporary", label: "Temporary Storage (Add DATABASE_URL in Vercel)" };
+}
+
+type SqlRunner = ReturnType<typeof neon>;
+const globalStore = globalThis as unknown as {
+  __paybhaiDBv6?: DB;
+  __paybhaiSql?: SqlRunner;
+  __paybhaiSchemaReady?: Promise<void>;
+};
+
+function getSql(): SqlRunner | null {
+  const url = getConnectionString();
+  if (!url) return null;
+  if (!globalStore.__paybhaiSql) {
+    globalStore.__paybhaiSql = neon(url);
+  }
+  return globalStore.__paybhaiSql;
+}
+
+function parseJsonArray(val: unknown): string[] {
+  if (Array.isArray(val)) return val.map(String);
+  if (typeof val === "string") {
+    try {
+      const parsed = JSON.parse(val);
+      return Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -139,9 +183,112 @@ function cloneSeed(): DB {
   return normalizeDB(JSON.parse(JSON.stringify(seedData)) as Partial<DB>);
 }
 
-function readDB(): DB {
-  if (globalStore.__paybhaiDBv5) {
-    return globalStore.__paybhaiDBv5;
+async function ensureNeonSchema(sql: SqlRunner): Promise<void> {
+  if (!globalStore.__paybhaiSchemaReady) {
+    globalStore.__paybhaiSchemaReady = (async () => {
+      await sql`
+        CREATE TABLE IF NOT EXISTS paybhai_users (
+          id TEXT PRIMARY KEY,
+          username TEXT UNIQUE NOT NULL,
+          password TEXT NOT NULL,
+          name TEXT NOT NULL,
+          is_admin BOOLEAN NOT NULL DEFAULT FALSE
+        )
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS paybhai_expenses (
+          id TEXT PRIMARY KEY,
+          date TEXT NOT NULL,
+          description TEXT NOT NULL,
+          amount DOUBLE PRECISION NOT NULL,
+          paid_by_id TEXT NOT NULL,
+          participant_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+          created_at TEXT NOT NULL
+        )
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS paybhai_payments (
+          id TEXT PRIMARY KEY,
+          date TEXT NOT NULL,
+          from_id TEXT NOT NULL,
+          to_id TEXT NOT NULL,
+          amount DOUBLE PRECISION NOT NULL,
+          note TEXT,
+          created_at TEXT NOT NULL
+        )
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS paybhai_sessions (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          username TEXT NOT NULL,
+          name TEXT NOT NULL,
+          login_at TEXT NOT NULL,
+          logout_at TEXT,
+          duration_seconds INTEGER,
+          user_agent TEXT
+        )
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS paybhai_messages (
+          id TEXT PRIMARY KEY,
+          to_user_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+          from_user_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          body TEXT NOT NULL,
+          expense_id TEXT,
+          read_by JSONB NOT NULL DEFAULT '[]'::jsonb,
+          created_at TEXT NOT NULL
+        )
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS paybhai_push_subscriptions (
+          endpoint TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          p256dh TEXT NOT NULL,
+          auth TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS paybhai_settings (
+          key TEXT PRIMARY KEY,
+          value JSONB NOT NULL
+        )
+      `;
+
+      // Seed default users once if table is empty
+      const existingUsers = (await sql`SELECT COUNT(*)::int AS cnt FROM paybhai_users`) as { cnt: number }[];
+      if ((existingUsers[0]?.cnt ?? 0) === 0) {
+        const seed = cloneSeed();
+        for (const u of seed.users) {
+          await sql`
+            INSERT INTO paybhai_users (id, username, password, name, is_admin)
+            VALUES (${u.id}, ${u.username}, ${u.password}, ${u.name}, ${u.isAdmin})
+            ON CONFLICT (id) DO NOTHING
+          `;
+        }
+      }
+
+      // Seed default settings row
+      await sql`
+        INSERT INTO paybhai_settings (key, value)
+        VALUES ('notificationsEnabled', 'true'::jsonb)
+        ON CONFLICT (key) DO NOTHING
+      `;
+    })().catch((err) => {
+      // Reset cached promise on failure so next request can retry
+      globalStore.__paybhaiSchemaReady = undefined;
+      throw err;
+    });
+  }
+  await globalStore.__paybhaiSchemaReady;
+}
+
+// --- LOCAL / TMP FALLBACK HELPERS (used only when DATABASE_URL is not configured) ---
+function readLocalDB(): DB {
+  if (globalStore.__paybhaiDBv6) {
+    return globalStore.__paybhaiDBv6;
   }
   for (const candidate of [ACTIVE_DB_PATH, TMP_DB_PATH, LOCAL_DB_PATH]) {
     try {
@@ -149,7 +296,7 @@ function readDB(): DB {
         const raw = fs.readFileSync(candidate, "utf-8");
         const parsed = normalizeDB(JSON.parse(raw) as Partial<DB>);
         if (parsed.users.length > 0) {
-          globalStore.__paybhaiDBv5 = parsed;
+          globalStore.__paybhaiDBv6 = parsed;
           return parsed;
         }
       }
@@ -158,12 +305,12 @@ function readDB(): DB {
     }
   }
   const initial = cloneSeed();
-  globalStore.__paybhaiDBv5 = initial;
+  globalStore.__paybhaiDBv6 = initial;
   return initial;
 }
 
-function writeDB(db: DB) {
-  globalStore.__paybhaiDBv5 = db;
+function writeLocalDB(db: DB) {
+  globalStore.__paybhaiDBv6 = db;
   const targets = process.env.VERCEL ? [TMP_DB_PATH] : [LOCAL_DB_PATH, TMP_DB_PATH];
   for (const target of targets) {
     try {
@@ -172,89 +319,266 @@ function writeDB(db: DB) {
       fs.writeFileSync(target, JSON.stringify(db, null, 2), "utf-8");
       return;
     } catch {
-      // Fallback to next writable location
+      // Fallback
     }
   }
 }
 
-export function getDB(): DB {
-  return readDB();
-}
-export function getUsers(): User[] {
-  return readDB().users;
-}
-export function getUserByUsername(username: string): User | undefined {
-  return readDB().users.find((u) => u.username.toLowerCase() === username.toLowerCase());
-}
-export function getUserById(id: string): User | undefined {
-  return readDB().users.find((u) => u.id === id);
+// --- ROW MAPPERS ---
+type AnyRow = Record<string, unknown>;
+
+function mapUser(r: AnyRow): User {
+  return {
+    id: String(r.id),
+    username: String(r.username),
+    password: String(r.password),
+    name: String(r.name),
+    isAdmin: Boolean(r.is_admin),
+  };
 }
 
-export function clearAllTransactions() {
-  const db = readDB();
+function mapExpense(r: AnyRow): Expense {
+  return {
+    id: String(r.id),
+    date: String(r.date),
+    description: String(r.description),
+    amount: Number(r.amount),
+    paidById: String(r.paid_by_id),
+    participantIds: parseJsonArray(r.participant_ids),
+    createdAt: String(r.created_at),
+  };
+}
+
+function mapPayment(r: AnyRow): Payment {
+  return {
+    id: String(r.id),
+    date: String(r.date),
+    fromId: String(r.from_id),
+    toId: String(r.to_id),
+    amount: Number(r.amount),
+    note: r.note ? String(r.note) : undefined,
+    createdAt: String(r.created_at),
+  };
+}
+
+function mapSession(r: AnyRow): Session {
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    username: String(r.username),
+    name: String(r.name),
+    loginAt: String(r.login_at),
+    logoutAt: r.logout_at ? String(r.logout_at) : undefined,
+    durationSeconds:
+      r.duration_seconds !== null && r.duration_seconds !== undefined
+        ? Number(r.duration_seconds)
+        : undefined,
+    userAgent: r.user_agent ? String(r.user_agent) : undefined,
+  };
+}
+
+function mapMessage(r: AnyRow): Message {
+  return {
+    id: String(r.id),
+    toUserIds: parseJsonArray(r.to_user_ids),
+    fromUserId: String(r.from_user_id),
+    title: String(r.title),
+    body: String(r.body),
+    expenseId: r.expense_id ? String(r.expense_id) : undefined,
+    readBy: parseJsonArray(r.read_by),
+    createdAt: String(r.created_at),
+  };
+}
+
+function mapPushSub(r: AnyRow): PushSubscriptionRecord {
+  return {
+    userId: String(r.user_id),
+    endpoint: String(r.endpoint),
+    keys: {
+      p256dh: String(r.p256dh),
+      auth: String(r.auth),
+    },
+    updatedAt: String(r.updated_at),
+  };
+}
+
+// --- USERS ---
+export async function getUsers(): Promise<User[]> {
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const rows = (await sql`SELECT id, username, password, name, is_admin FROM paybhai_users ORDER BY id ASC`) as AnyRow[];
+    return rows.map(mapUser);
+  }
+  return readLocalDB().users;
+}
+
+export async function getUserByUsername(username: string): Promise<User | undefined> {
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const rows = (await sql`
+      SELECT id, username, password, name, is_admin
+      FROM paybhai_users
+      WHERE LOWER(username) = LOWER(${username})
+      LIMIT 1
+    `) as AnyRow[];
+    return rows[0] ? mapUser(rows[0]) : undefined;
+  }
+  return readLocalDB().users.find((u) => u.username.toLowerCase() === username.toLowerCase());
+}
+
+export async function getUserById(id: string): Promise<User | undefined> {
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const rows = (await sql`
+      SELECT id, username, password, name, is_admin
+      FROM paybhai_users
+      WHERE id = ${id}
+      LIMIT 1
+    `) as AnyRow[];
+    return rows[0] ? mapUser(rows[0]) : undefined;
+  }
+  return readLocalDB().users.find((u) => u.id === id);
+}
+
+export async function clearAllTransactions(): Promise<void> {
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    await sql`DELETE FROM paybhai_expenses`;
+    await sql`DELETE FROM paybhai_payments`;
+    await sql`DELETE FROM paybhai_messages`;
+    return;
+  }
+  const db = readLocalDB();
   db.expenses = [];
   db.payments = [];
   db.messages = [];
-  writeDB(db);
+  writeLocalDB(db);
 }
 
 // --- PUSH SUBSCRIPTIONS ---
-export function savePushSubscription(userId: string, endpoint: string, keys: { p256dh: string; auth: string }) {
-  const db = readDB();
-  const idx = db.pushSubscriptions.findIndex((s) => s.endpoint === endpoint);
-  const record: PushSubscriptionRecord = {
-    userId,
-    endpoint,
-    keys,
-    updatedAt: new Date().toISOString(),
-  };
-  if (idx >= 0) {
-    db.pushSubscriptions[idx] = record;
-  } else {
-    db.pushSubscriptions.push(record);
+export async function savePushSubscription(
+  userId: string,
+  endpoint: string,
+  keys: { p256dh: string; auth: string }
+): Promise<void> {
+  const now = new Date().toISOString();
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    await sql`
+      INSERT INTO paybhai_push_subscriptions (endpoint, user_id, p256dh, auth, updated_at)
+      VALUES (${endpoint}, ${userId}, ${keys.p256dh}, ${keys.auth}, ${now})
+      ON CONFLICT (endpoint)
+      DO UPDATE SET user_id = EXCLUDED.user_id, p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth, updated_at = EXCLUDED.updated_at
+    `;
+    return;
   }
-  writeDB(db);
+  const db = readLocalDB();
+  const idx = db.pushSubscriptions.findIndex((s) => s.endpoint === endpoint);
+  const record: PushSubscriptionRecord = { userId, endpoint, keys, updatedAt: now };
+  if (idx >= 0) db.pushSubscriptions[idx] = record;
+  else db.pushSubscriptions.push(record);
+  writeLocalDB(db);
 }
 
-export function removePushSubscription(endpoint: string) {
-  const db = readDB();
+export async function removePushSubscription(endpoint: string): Promise<void> {
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    await sql`DELETE FROM paybhai_push_subscriptions WHERE endpoint = ${endpoint}`;
+    return;
+  }
+  const db = readLocalDB();
   db.pushSubscriptions = db.pushSubscriptions.filter((s) => s.endpoint !== endpoint);
-  writeDB(db);
+  writeLocalDB(db);
 }
 
-export function getPushSubscriptionsForUsers(userIds: string[]): PushSubscriptionRecord[] {
+export async function getPushSubscriptionsForUsers(userIds: string[]): Promise<PushSubscriptionRecord[]> {
+  if (userIds.length === 0) return [];
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const rows = (await sql`
+      SELECT endpoint, user_id, p256dh, auth, updated_at
+      FROM paybhai_push_subscriptions
+      WHERE user_id = ANY(${userIds})
+    `) as AnyRow[];
+    return rows.map(mapPushSub);
+  }
   const set = new Set(userIds);
-  return readDB().pushSubscriptions.filter((s) => set.has(s.userId));
+  return readLocalDB().pushSubscriptions.filter((s) => set.has(s.userId));
 }
 
 // --- EXPENSES CRUD ---
-export function getExpenses(): Expense[] {
-  return [...readDB().expenses].sort((a, b) => {
+export async function getExpenses(): Promise<Expense[]> {
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const rows = (await sql`
+      SELECT id, date, description, amount, paid_by_id, participant_ids, created_at
+      FROM paybhai_expenses
+      ORDER BY date DESC, created_at DESC
+    `) as AnyRow[];
+    return rows.map(mapExpense);
+  }
+  return [...readLocalDB().expenses].sort((a, b) => {
     const d = new Date(b.date).getTime() - new Date(a.date).getTime();
     if (d !== 0) return d;
     return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
   });
 }
 
-export function getExpenseById(id: string): Expense | undefined {
-  return readDB().expenses.find((e) => e.id === id);
+export async function getExpenseById(id: string): Promise<Expense | undefined> {
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const rows = (await sql`
+      SELECT id, date, description, amount, paid_by_id, participant_ids, created_at
+      FROM paybhai_expenses
+      WHERE id = ${id}
+      LIMIT 1
+    `) as AnyRow[];
+    return rows[0] ? mapExpense(rows[0]) : undefined;
+  }
+  return readLocalDB().expenses.find((e) => e.id === id);
 }
 
-export function addExpense(data: {
+export async function addExpense(data: {
   date: string;
   description: string;
   amount: number;
   paidById: string;
   participantIds: string[];
-}): Expense {
-  const db = readDB();
+}): Promise<Expense> {
   const expense: Expense = { id: uuidv4(), ...data, createdAt: new Date().toISOString() };
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    await sql`
+      INSERT INTO paybhai_expenses (id, date, description, amount, paid_by_id, participant_ids, created_at)
+      VALUES (
+        ${expense.id},
+        ${expense.date},
+        ${expense.description},
+        ${expense.amount},
+        ${expense.paidById},
+        ${JSON.stringify(expense.participantIds)}::jsonb,
+        ${expense.createdAt}
+      )
+    `;
+    return expense;
+  }
+  const db = readLocalDB();
   db.expenses.push(expense);
-  writeDB(db);
+  writeLocalDB(db);
   return expense;
 }
 
-export function updateExpense(
+export async function updateExpense(
   id: string,
   data: {
     date: string;
@@ -263,8 +587,24 @@ export function updateExpense(
     paidById: string;
     participantIds: string[];
   }
-): Expense | null {
-  const db = readDB();
+): Promise<Expense | null> {
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const rows = (await sql`
+      UPDATE paybhai_expenses
+      SET
+        date = ${data.date},
+        description = ${data.description},
+        amount = ${data.amount},
+        paid_by_id = ${data.paidById},
+        participant_ids = ${JSON.stringify(data.participantIds)}::jsonb
+      WHERE id = ${id}
+      RETURNING id, date, description, amount, paid_by_id, participant_ids, created_at
+    `) as AnyRow[];
+    return rows[0] ? mapExpense(rows[0]) : null;
+  }
+  const db = readLocalDB();
   const idx = db.expenses.findIndex((e) => e.id === id);
   if (idx === -1) return null;
   db.expenses[idx] = {
@@ -275,40 +615,70 @@ export function updateExpense(
     paidById: data.paidById,
     participantIds: data.participantIds,
   };
-  writeDB(db);
+  writeLocalDB(db);
   return db.expenses[idx];
 }
 
-export function deleteExpense(id: string): Expense | null {
-  const db = readDB();
+export async function deleteExpense(id: string): Promise<Expense | null> {
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const rows = (await sql`
+      DELETE FROM paybhai_expenses
+      WHERE id = ${id}
+      RETURNING id, date, description, amount, paid_by_id, participant_ids, created_at
+    `) as AnyRow[];
+    return rows[0] ? mapExpense(rows[0]) : null;
+  }
+  const db = readLocalDB();
   const idx = db.expenses.findIndex((e) => e.id === id);
   if (idx === -1) return null;
   const [removed] = db.expenses.splice(idx, 1);
-  writeDB(db);
+  writeLocalDB(db);
   return removed;
 }
 
 // --- SETTLEMENT PAYMENTS CRUD ---
-export function getPayments(): Payment[] {
-  return [...readDB().payments].sort((a, b) => {
+export async function getPayments(): Promise<Payment[]> {
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const rows = (await sql`
+      SELECT id, date, from_id, to_id, amount, note, created_at
+      FROM paybhai_payments
+      ORDER BY date DESC, created_at DESC
+    `) as AnyRow[];
+    return rows.map(mapPayment);
+  }
+  return [...readLocalDB().payments].sort((a, b) => {
     const d = new Date(b.date).getTime() - new Date(a.date).getTime();
     if (d !== 0) return d;
     return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
   });
 }
 
-export function getPaymentById(id: string): Payment | undefined {
-  return readDB().payments.find((p) => p.id === id);
+export async function getPaymentById(id: string): Promise<Payment | undefined> {
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const rows = (await sql`
+      SELECT id, date, from_id, to_id, amount, note, created_at
+      FROM paybhai_payments
+      WHERE id = ${id}
+      LIMIT 1
+    `) as AnyRow[];
+    return rows[0] ? mapPayment(rows[0]) : undefined;
+  }
+  return readLocalDB().payments.find((p) => p.id === id);
 }
 
-export function addPayment(data: {
+export async function addPayment(data: {
   date: string;
   fromId: string;
   toId: string;
   amount: number;
   note?: string;
-}): Payment {
-  const db = readDB();
+}): Promise<Payment> {
   const payment: Payment = {
     id: uuidv4(),
     date: data.date,
@@ -318,77 +688,235 @@ export function addPayment(data: {
     note: data.note?.trim() || undefined,
     createdAt: new Date().toISOString(),
   };
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    await sql`
+      INSERT INTO paybhai_payments (id, date, from_id, to_id, amount, note, created_at)
+      VALUES (
+        ${payment.id},
+        ${payment.date},
+        ${payment.fromId},
+        ${payment.toId},
+        ${payment.amount},
+        ${payment.note ?? null},
+        ${payment.createdAt}
+      )
+    `;
+    return payment;
+  }
+  const db = readLocalDB();
   db.payments.unshift(payment);
-  writeDB(db);
+  writeLocalDB(db);
   return payment;
 }
 
-export function deletePayment(id: string): Payment | null {
-  const db = readDB();
+export async function deletePayment(id: string): Promise<Payment | null> {
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const rows = (await sql`
+      DELETE FROM paybhai_payments
+      WHERE id = ${id}
+      RETURNING id, date, from_id, to_id, amount, note, created_at
+    `) as AnyRow[];
+    return rows[0] ? mapPayment(rows[0]) : null;
+  }
+  const db = readLocalDB();
   const idx = db.payments.findIndex((p) => p.id === id);
   if (idx === -1) return null;
   const [removed] = db.payments.splice(idx, 1);
-  writeDB(db);
+  writeLocalDB(db);
   return removed;
 }
 
-// --- SESSIONS & MESSAGES ---
-export function startSession(userId: string, username: string, name: string, userAgent?: string): Session {
-  const db = readDB();
-  const session: Session = { id: uuidv4(), userId, username, name, loginAt: new Date().toISOString(), userAgent };
+// --- SESSIONS ---
+export async function startSession(
+  userId: string,
+  username: string,
+  name: string,
+  userAgent?: string
+): Promise<Session> {
+  const session: Session = {
+    id: uuidv4(),
+    userId,
+    username,
+    name,
+    loginAt: new Date().toISOString(),
+    userAgent,
+  };
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    await sql`
+      INSERT INTO paybhai_sessions (id, user_id, username, name, login_at, user_agent)
+      VALUES (${session.id}, ${session.userId}, ${session.username}, ${session.name}, ${session.loginAt}, ${session.userAgent ?? null})
+    `;
+    return session;
+  }
+  const db = readLocalDB();
   db.sessions.unshift(session);
   if (db.sessions.length > 200) db.sessions = db.sessions.slice(0, 200);
-  writeDB(db);
+  writeLocalDB(db);
   return session;
 }
 
-export function endSession(sessionId: string) {
-  const db = readDB();
+export async function endSession(sessionId: string): Promise<void> {
+  const now = new Date().toISOString();
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const rows = (await sql`
+      SELECT login_at, logout_at FROM paybhai_sessions WHERE id = ${sessionId} LIMIT 1
+    `) as AnyRow[];
+    if (rows[0] && !rows[0].logout_at) {
+      const duration = Math.round(
+        (new Date(now).getTime() - new Date(String(rows[0].login_at)).getTime()) / 1000
+      );
+      await sql`
+        UPDATE paybhai_sessions
+        SET logout_at = ${now}, duration_seconds = ${duration}
+        WHERE id = ${sessionId}
+      `;
+    }
+    return;
+  }
+  const db = readLocalDB();
   const s = db.sessions.find((x) => x.id === sessionId);
   if (s && !s.logoutAt) {
-    s.logoutAt = new Date().toISOString();
+    s.logoutAt = now;
     s.durationSeconds = Math.round((new Date(s.logoutAt).getTime() - new Date(s.loginAt).getTime()) / 1000);
-    writeDB(db);
+    writeLocalDB(db);
   }
 }
 
-export function getSessions(): Session[] {
-  return readDB().sessions;
-}
-export function getSettings() {
-  return readDB().settings;
-}
-export function setNotificationsEnabled(enabled: boolean) {
-  const db = readDB();
-  db.settings.notificationsEnabled = enabled;
-  writeDB(db);
+export async function getSessions(): Promise<Session[]> {
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const rows = (await sql`
+      SELECT id, user_id, username, name, login_at, logout_at, duration_seconds, user_agent
+      FROM paybhai_sessions
+      ORDER BY login_at DESC
+      LIMIT 200
+    `) as AnyRow[];
+    return rows.map(mapSession);
+  }
+  return readLocalDB().sessions;
 }
 
-export function addMessage(data: {
+// --- SETTINGS ---
+export async function getSettings(): Promise<{ notificationsEnabled: boolean }> {
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const rows = (await sql`
+      SELECT value FROM paybhai_settings WHERE key = 'notificationsEnabled' LIMIT 1
+    `) as AnyRow[];
+    const val = rows[0]?.value;
+    if (typeof val === "boolean") return { notificationsEnabled: val };
+    if (val === "false") return { notificationsEnabled: false };
+    return { notificationsEnabled: true };
+  }
+  return readLocalDB().settings;
+}
+
+export async function setNotificationsEnabled(enabled: boolean): Promise<void> {
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    await sql`
+      INSERT INTO paybhai_settings (key, value)
+      VALUES ('notificationsEnabled', ${JSON.stringify(enabled)}::jsonb)
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+    `;
+    return;
+  }
+  const db = readLocalDB();
+  db.settings.notificationsEnabled = enabled;
+  writeLocalDB(db);
+}
+
+// --- MESSAGES ---
+export async function addMessage(data: {
   toUserIds: string[];
   fromUserId: string;
   title: string;
   body: string;
   expenseId?: string;
-}): Message {
-  const db = readDB();
-  const msg: Message = { id: uuidv4(), ...data, readBy: [], createdAt: new Date().toISOString() };
+}): Promise<Message> {
+  const msg: Message = {
+    id: uuidv4(),
+    ...data,
+    readBy: [],
+    createdAt: new Date().toISOString(),
+  };
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    await sql`
+      INSERT INTO paybhai_messages (id, to_user_ids, from_user_id, title, body, expense_id, read_by, created_at)
+      VALUES (
+        ${msg.id},
+        ${JSON.stringify(msg.toUserIds)}::jsonb,
+        ${msg.fromUserId},
+        ${msg.title},
+        ${msg.body},
+        ${msg.expenseId ?? null},
+        '[]'::jsonb,
+        ${msg.createdAt}
+      )
+    `;
+    return msg;
+  }
+  const db = readLocalDB();
   db.messages.unshift(msg);
   if (db.messages.length > 300) db.messages = db.messages.slice(0, 300);
-  writeDB(db);
+  writeLocalDB(db);
   return msg;
 }
 
-export function getMessagesForUser(userId: string): Message[] {
-  return readDB().messages.filter((m) => m.toUserIds.includes(userId));
+export async function getMessagesForUser(userId: string): Promise<Message[]> {
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const rows = (await sql`
+      SELECT id, to_user_ids, from_user_id, title, body, expense_id, read_by, created_at
+      FROM paybhai_messages
+      WHERE to_user_ids ? ${userId}
+      ORDER BY created_at DESC
+      LIMIT 100
+    `) as AnyRow[];
+    return rows.map(mapMessage);
+  }
+  return readLocalDB().messages.filter((m) => m.toUserIds.includes(userId));
 }
 
-export function markMessageRead(messageId: string, userId: string) {
-  const db = readDB();
+export async function markMessageRead(messageId: string, userId: string): Promise<void> {
+  const sql = getSql();
+  if (sql) {
+    await ensureNeonSchema(sql);
+    const rows = (await sql`
+      SELECT read_by FROM paybhai_messages WHERE id = ${messageId} LIMIT 1
+    `) as AnyRow[];
+    if (rows[0]) {
+      const readBy = parseJsonArray(rows[0].read_by);
+      if (!readBy.includes(userId)) {
+        readBy.push(userId);
+        await sql`
+          UPDATE paybhai_messages
+          SET read_by = ${JSON.stringify(readBy)}::jsonb
+          WHERE id = ${messageId}
+        `;
+      }
+    }
+    return;
+  }
+  const db = readLocalDB();
   const m = db.messages.find((x) => x.id === messageId);
   if (m && !m.readBy.includes(userId)) {
     m.readBy.push(userId);
-    writeDB(db);
+    writeLocalDB(db);
   }
 }
 
@@ -425,24 +953,29 @@ function buildFormulaText(
 }
 
 // --- PERSONAL LEDGER (STRICTLY SCOPED TO ONE USER, WITH AUTO +/- NETTING & BREAKDOWN) ---
-export function getPersonalLedger(userId: string) {
-  const db = readDB();
-  const me = db.users.find((u) => u.id === userId);
+export async function getPersonalLedger(userId: string) {
+  const [users, allExpenses, allPayments] = await Promise.all([
+    getUsers(),
+    getExpenses(),
+    getPayments(),
+  ]);
+
+  const me = users.find((u) => u.id === userId);
   const myName = me?.name || "You";
 
-  const myExpenses = getExpenses().filter(
+  const myExpenses = allExpenses.filter(
     (e) => e.paidById === userId || e.participantIds.includes(userId)
   );
-  const myPayments = getPayments().filter((p) => p.fromId === userId || p.toId === userId);
+  const myPayments = allPayments.filter((p) => p.fromId === userId || p.toId === userId);
 
   const toPay: PairwiseEntry[] = [];
   const toReceive: PairwiseEntry[] = [];
   const settledWith: PairwiseEntry[] = [];
 
-  for (const other of db.users) {
+  for (const other of users) {
     if (other.id === userId) continue;
 
-    let netWithOther = 0; // positive => other owes me; negative => I owe other
+    let netWithOther = 0;
     let theyOweTotal = 0;
     let youOweTotal = 0;
     let youPaidTotal = 0;
@@ -584,18 +1117,23 @@ export function getPersonalLedger(userId: string) {
 }
 
 // --- ADMIN ONLY: FULL GROUP OVERVIEW ---
-export function getPersonTotals() {
-  const db = readDB();
+export async function getPersonTotals() {
+  const [users, expenses, payments] = await Promise.all([
+    getUsers(),
+    getExpenses(),
+    getPayments(),
+  ]);
+
   const totals: Record<
     string,
     { paid: number; share: number; sent: number; received: number; net: number; name: string }
   > = {};
 
-  db.users.forEach((u) => {
+  users.forEach((u) => {
     totals[u.id] = { paid: 0, share: 0, sent: 0, received: 0, net: 0, name: u.name };
   });
 
-  for (const exp of db.expenses) {
+  for (const exp of expenses) {
     if (exp.participantIds.length === 0) continue;
     const share = exp.amount / exp.participantIds.length;
     if (totals[exp.paidById]) totals[exp.paidById].paid += exp.amount;
@@ -604,7 +1142,7 @@ export function getPersonTotals() {
     }
   }
 
-  for (const pay of db.payments) {
+  for (const pay of payments) {
     if (totals[pay.fromId]) totals[pay.fromId].sent += pay.amount;
     if (totals[pay.toId]) totals[pay.toId].received += pay.amount;
   }
@@ -620,9 +1158,13 @@ export function getPersonTotals() {
   return totals;
 }
 
-export function getAllPairwiseSettlements(): GroupPairwiseSettlement[] {
-  const db = readDB();
-  const users = db.users;
+export async function getAllPairwiseSettlements(): Promise<GroupPairwiseSettlement[]> {
+  const [users, expenses, payments] = await Promise.all([
+    getUsers(),
+    getExpenses(),
+    getPayments(),
+  ]);
+
   const results: GroupPairwiseSettlement[] = [];
 
   for (let i = 0; i < users.length; i++) {
@@ -639,7 +1181,7 @@ export function getAllPairwiseSettlements(): GroupPairwiseSettlement[] {
         aOwesBDelta: number;
       }[] = [];
 
-      for (const exp of db.expenses) {
+      for (const exp of expenses) {
         if (exp.participantIds.length === 0) continue;
         const share = exp.amount / exp.participantIds.length;
         if (exp.paidById === b.id && exp.participantIds.includes(a.id)) {
@@ -665,7 +1207,7 @@ export function getAllPairwiseSettlements(): GroupPairwiseSettlement[] {
         }
       }
 
-      for (const pay of db.payments) {
+      for (const pay of payments) {
         if (pay.fromId === a.id && pay.toId === b.id) {
           aOwesB -= pay.amount;
           items.push({

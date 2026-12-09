@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { login } from "@/lib/auth";
 
+export const runtime = "nodejs";
+
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
@@ -15,7 +17,12 @@ export async function POST(req: NextRequest) {
     }
     const res = NextResponse.json({
       ok: true,
-      user: { userId: result.user.userId, username: result.user.username, name: result.user.name, isAdmin: result.user.isAdmin },
+      user: {
+        userId: result.user.userId,
+        username: result.user.username,
+        name: result.user.name,
+        isAdmin: result.user.isAdmin,
+      },
     });
     res.cookies.set("token", result.token, {
       httpOnly: true,

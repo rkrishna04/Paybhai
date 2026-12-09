@@ -15,7 +15,7 @@ export type SessionPayload = {
 };
 
 export async function createToken(payload: SessionPayload) {
-  return new SignJWT(payload as any)
+  return new SignJWT(payload as unknown as Record<string, unknown>)
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
     .setExpirationTime("7d")
@@ -32,11 +32,11 @@ export async function verifyToken(token: string): Promise<SessionPayload | null>
 }
 
 export async function login(username: string, password: string, userAgent?: string) {
-  const user = getUserByUsername(username);
+  const user = await getUserByUsername(username);
   if (!user || user.password !== password) {
     return { ok: false as const, error: "Invalid username or password" };
   }
-  const session = startSession(user.id, user.username, user.name, userAgent);
+  const session = await startSession(user.id, user.username, user.name, userAgent);
   const payload: SessionPayload = {
     userId: user.id,
     username: user.username,
@@ -53,7 +53,7 @@ export async function logout() {
   const token = cookieStore.get("token")?.value;
   if (token) {
     const payload = await verifyToken(token);
-    if (payload?.sessionId) endSession(payload.sessionId);
+    if (payload?.sessionId) await endSession(payload.sessionId);
   }
   cookieStore.delete("token");
 }

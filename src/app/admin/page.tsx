@@ -7,11 +7,13 @@ type Session = {
   id: string; userId: string; username: string; name: string;
   loginAt: string; logoutAt?: string; durationSeconds?: number; userAgent?: string;
 };
+type StorageInfo = { mode: "neon" | "temporary"; label: string };
 
 export default function AdminPage() {
   const router = useRouter();
   const [sessions, setSessions] = useState<Session[]>([]);
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
+  const [storage, setStorage] = useState<StorageInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [clearing, setClearing] = useState(false);
@@ -25,6 +27,7 @@ export default function AdminPage() {
       if (res.error) { router.replace("/dashboard"); return; }
       setSessions(res.sessions || []);
       setNotificationsEnabled(res.settings?.notificationsEnabled ?? true);
+      setStorage(res.storage || null);
       setLoading(false);
     }
     load();
@@ -80,11 +83,44 @@ export default function AdminPage() {
       </header>
 
       <main className="max-w-5xl mx-auto px-4 py-6 space-y-6">
+        {storage && (
+          <section
+            className={`rounded-xl border shadow-sm p-5 ${
+              storage.mode === "neon"
+                ? "bg-emerald-50 border-emerald-200"
+                : "bg-amber-50 border-amber-200"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="font-semibold text-slate-800 flex items-center gap-2">
+                  <span>{storage.mode === "neon" ? "🟢" : "🟡"} Database Status</span>
+                </div>
+                <div className="text-sm text-slate-600 mt-0.5">{storage.label}</div>
+                {storage.mode !== "neon" && (
+                  <div className="text-xs text-amber-800 mt-1.5">
+                    Add <strong>DATABASE_URL</strong> from Neon in Vercel → Settings → Environment Variables, then Redeploy for 100% permanent storage.
+                  </div>
+                )}
+              </div>
+              <span
+                className={`px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap ${
+                  storage.mode === "neon"
+                    ? "bg-emerald-600 text-white"
+                    : "bg-amber-200 text-amber-900"
+                }`}
+              >
+                {storage.mode === "neon" ? "PERMANENT" : "TEMPORARY"}
+              </span>
+            </div>
+          </section>
+        )}
+
         <section className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
           <div className="flex items-center justify-between gap-4">
             <div>
-              <div className="font-semibold text-slate-800">Contribution messages</div>
-              <div className="text-sm text-slate-500">When someone adds an expense, participants get a message</div>
+              <div className="font-semibold text-slate-800">Contribution messages &amp; phone alerts</div>
+              <div className="text-sm text-slate-500">When someone adds an expense, participants get a push alert</div>
             </div>
             <button onClick={toggleNotifications} disabled={saving}
               className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition ${notificationsEnabled ? "bg-indigo-600" : "bg-slate-300"}`}>

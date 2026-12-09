@@ -10,7 +10,7 @@ export async function PUT(req: NextRequest, context: { params: { id: string } })
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   try {
     const { id } = await Promise.resolve(context.params);
-    const existing = getExpenseById(id);
+    const existing = await getExpenseById(id);
     if (!existing) return NextResponse.json({ error: "Expense not found" }, { status: 404 });
 
     if (!user.isAdmin && existing.paidById !== user.userId) {
@@ -23,7 +23,7 @@ export async function PUT(req: NextRequest, context: { params: { id: string } })
       return NextResponse.json({ error: "Missing or invalid required fields" }, { status: 400 });
     }
 
-    const updated = updateExpense(id, {
+    const updated = await updateExpense(id, {
       date,
       description: String(description).trim(),
       amount: Number(amount),
@@ -32,14 +32,14 @@ export async function PUT(req: NextRequest, context: { params: { id: string } })
     });
     if (!updated) return NextResponse.json({ error: "Expense not found" }, { status: 404 });
 
-    const settings = getSettings();
+    const settings = await getSettings();
     if (settings.notificationsEnabled) {
-      const users = getUsers();
+      const users = await getUsers();
       const payer = users.find((u) => u.id === paidById);
       const involved = Array.from(new Set([...participantIds, paidById]));
       const title = "Paybhai · Expense Updated";
       const msgBody = `${user.name} updated "${updated.description}" to ₹${updated.amount} (paid by ${payer?.name || "Someone"}).`;
-      addMessage({
+      await addMessage({
         toUserIds: involved,
         fromUserId: user.userId,
         title,
@@ -61,22 +61,22 @@ export async function DELETE(_req: NextRequest, context: { params: { id: string 
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   try {
     const { id } = await Promise.resolve(context.params);
-    const existing = getExpenseById(id);
+    const existing = await getExpenseById(id);
     if (!existing) return NextResponse.json({ error: "Expense not found" }, { status: 404 });
 
     if (!user.isAdmin && existing.paidById !== user.userId) {
       return NextResponse.json({ error: "Only Admin or the person who paid can delete this" }, { status: 403 });
     }
 
-    const removed = deleteExpense(id);
+    const removed = await deleteExpense(id);
     if (!removed) return NextResponse.json({ error: "Expense not found" }, { status: 404 });
 
-    const settings = getSettings();
+    const settings = await getSettings();
     if (settings.notificationsEnabled) {
       const involved = Array.from(new Set([...removed.participantIds, removed.paidById]));
       const title = "Paybhai · Expense Deleted";
       const msgBody = `${user.name} deleted "${removed.description}" (₹${removed.amount}). Balances updated.`;
-      addMessage({
+      await addMessage({
         toUserIds: involved,
         fromUserId: user.userId,
         title,

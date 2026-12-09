@@ -8,7 +8,7 @@ export const runtime = "nodejs";
 export async function GET() {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const all = getPayments();
+  const all = await getPayments();
   const visible = user.isAdmin ? all : all.filter((p) => p.fromId === user.userId || p.toId === user.userId);
   return NextResponse.json({ payments: visible });
 }
@@ -29,7 +29,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "You can only record payments involving you" }, { status: 403 });
     }
 
-    const payment = addPayment({
+    const payment = await addPayment({
       date,
       fromId,
       toId,
@@ -37,15 +37,15 @@ export async function POST(req: NextRequest) {
       note: note ? String(note) : undefined,
     });
 
-    const settings = getSettings();
+    const settings = await getSettings();
     if (settings.notificationsEnabled) {
-      const users = getUsers();
+      const users = await getUsers();
       const fromUser = users.find((u) => u.id === fromId);
       const toUser = users.find((u) => u.id === toId);
       const involved = Array.from(new Set([fromId, toId]));
       const title = `Paybhai · ₹${payment.amount} Settled ✓`;
       const msgBody = `${fromUser?.name || "Someone"} paid ₹${payment.amount} to ${toUser?.name || "Someone"}${payment.note ? ` (${payment.note})` : ""}.`;
-      addMessage({
+      await addMessage({
         toUserIds: involved,
         fromUserId: user.userId,
         title,
