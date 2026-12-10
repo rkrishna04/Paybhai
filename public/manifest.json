@@ -16,25 +16,25 @@
   "prefer_related_applications": false,
   "icons": [
     {
-      "src": "/icon-192.png",
+      "src": "/1796869927040.png",
       "sizes": "192x192",
       "type": "1796869927040/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-192.png",
+      "src": "/1796869927040.png",
       "sizes": "192x192",
       "type": "1796869927040/png",
       "purpose": "maskable"
     },
     {
-      "src": "/icon-512.png",
+      "src": "/1796869927040.png",
       "sizes": "512x512",
       "type": "1796869927040/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-512.png",
+      "src": "/1796869927040.png",
       "sizes": "512x512",
       "type": "1796869927040/png",
       "purpose": "maskable"
