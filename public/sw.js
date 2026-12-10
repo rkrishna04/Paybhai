@@ -1,5 +1,5 @@
 const CACHE_NAME = "paybhai-v7";
-const STATIC_ASSETS = ["/manifest.json", "/icon-192.png", "/icon-512.png", "/apple-touch-icon.png"];
+const STATIC_ASSETS = ["/manifest.json", "/1796869927040.png", "/1796869927040.png", "/1796869927040.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -60,8 +60,8 @@ self.addEventListener("push", (event) => {
 
   const options = {
     body: data.body,
-    icon: "/icon-192.png",
-    badge: "/icon-192.png",
+    icon: "/1796869927040.png",
+    badge: "/1796869927040.png",
     vibrate: [200, 100, 200],
     tag: data.tag || "paybhai-" + Date.now(),
     renotify: true,
