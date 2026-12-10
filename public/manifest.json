@@ -24,19 +24,19 @@
     {
       "src": "/icon-192.png",
       "sizes": "192x192",
-      "type": "image/png",
+      "type": "1796869927040/png",
       "purpose": "maskable"
     },
     {
       "src": "/icon-512.png",
       "sizes": "512x512",
-      "type": "image/png",
+      "type": "1796869927040/png",
       "purpose": "any"
     },
     {
       "src": "/icon-512.png",
       "sizes": "512x512",
-      "type": "image/png",
+      "type": "1796869927040/png",
       "purpose": "maskable"
     }
   ]
